@@ -450,16 +450,31 @@ function normalizePosition(value) {
 let petPixels = null;
 
 // 桌宠窗口所在显示器的缩放比例（1 = 100%）。
+//
+// ⚠️ 用**窗口中心点**找显示器，而不是 getDisplayMatching(bounds)：
+//   getDisplayMatching 按「重叠面积最大」来选，窗口骑在两块屏中间时
+//   会随着拖动来回跳；中心点只在正中间那一刻翻一次，稳得多。
+//   跨屏拖动的正确处理见 watchPetScaleChange。
 function petScaleFactor() {
   try {
-    const d = (petWindow && !petWindow.isDestroyed())
-      ? screen.getDisplayMatching(petWindow.getBounds())
-      : screen.getPrimaryDisplay();
-    return d && d.scaleFactor ? d.scaleFactor : 1;
+    if (petWindow && !petWindow.isDestroyed()) {
+      const b = petWindow.getBounds();
+      const d = screen.getDisplayNearestPoint({
+        x: b.x + Math.round(b.width / 2),
+        y: b.y + Math.round(b.height / 2)
+      });
+      return d && d.scaleFactor ? d.scaleFactor : 1;
+    }
+    const p = screen.getPrimaryDisplay();
+    return p && p.scaleFactor ? p.scaleFactor : 1;
   } catch (err) {
     return 1;
   }
 }
+
+// 上次换算窗口尺寸时用的缩放比例。
+// 用来发现「窗口被拖到了另一块缩放不同的屏幕上」—— 见 watchPetScaleChange。
+let petSizeScale = 1;
 
 // 配置算出来的基准 DIP 尺寸（不经过物理尺寸锚定）。
 function basePetSize() {
@@ -469,15 +484,19 @@ function basePetSize() {
   };
 }
 
-// 桌宠窗口当前该有的 DIP 尺寸。
+// 桌宠窗口当前该有的 DIP 尺寸，**连同这次用的缩放比例一起返回**。
 // petPixels 为空时（刚启动、或缩放比例刚被用户改过）直接用配置算出来的基准尺寸。
+//
+// ⚠️ 缩放比例只能在这里读一次。读两遍会有一个隐蔽的坑：
+//   见 applyPetSize 的说明。
 function petSize() {
   const base = basePetSize();
-  if (!petPixels) return base;
   const k = petScaleFactor();
+  if (!petPixels) return { width: base.width, height: base.height, k };
   return {
     width: Math.max(120, Math.round(petPixels.width / k)),
-    height: Math.max(120, Math.round(petPixels.height / k))
+    height: Math.max(120, Math.round(petPixels.height / k)),
+    k
   };
 }
 
@@ -497,11 +516,44 @@ function petSize() {
 // setBounds 不受这个限制，所以改用它。
 function applyPetSize() {
   if (!petWindow || petWindow.isDestroyed()) return;
-  const { width, height } = petSize();
+  // ⚠️ 缩放比例**只读一次** —— 算尺寸和锚定物理尺寸必须是同一个值。
+  //
+  //   旧代码读了两遍：算尺寸时一遍（petSize 内部）、锚定时又一遍。
+  //   如果这两次之间窗口被拖到了另一块缩放不同的屏幕上（正拖着呢），
+  //   两个值就对不上：换算用旧比例、锚定用新比例，
+  //   petPixels 会被放大 k_new / k_old 倍。
+  //   反复跨屏拖动，猫就一次次变大 —— 这就是「一直放大」的棘轮。
+  const { width, height, k } = petSize();
+  petSizeScale = k;                 // 先记下来：下面 setBounds 会触发 move 事件
   const [x, y] = petWindow.getPosition();
   petWindow.setBounds({ x, y, width, height });
-  const k = petScaleFactor();
+  // 重新锚定：用的是**同一个** k，所以这一步是幂等的 —— petPixels 不会变大。
   petPixels = { width: Math.round(width * k), height: Math.round(height * k) };
+}
+
+// 跨屏拖动时，把猫的**物理**大小钉住。
+//
+// ⚠️ macOS 上把窗口拖到另一块缩放比例不同的屏幕（比如 Retina 屏）时，
+//   系统**不会**发 display-metrics-changed —— 那个事件只在显示器本身的
+//   分辨率/缩放变了时才发（换分辨率、换缩放模式），窗口挪个位置不发。
+//   窗口的 DIP 尺寸因此保持不变，猫在屏上的物理大小就跟着变了：
+//   420 DIP 在 1x 屏上是 420 像素，拖到 2x 屏上同样 420 DIP 成了 840 像素，
+//   猫直接大了一倍 —— 用户的观感就是「一拖就放大」。
+//
+//   所以这里监听窗口的 move：所在显示器的缩放比例一变，
+//   就按新比例重新换算窗口尺寸，让猫在屏幕上始终是同一个大小。
+//
+//   Windows 上多屏不同缩放（150% 笔记本 + 100% 外接）也一样会踩到。
+function watchPetScaleChange() {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  let lastCheck = 0;
+  petWindow.on('move', () => {
+    const now = Date.now();
+    if (now - lastCheck < 200) return;   // 拖动时 move 每秒能来几十次，节流
+    lastCheck = now;
+    const k = petScaleFactor();
+    if (Math.abs(k - petSizeScale) > 0.001) applyPetSize();
+  });
 }
 
 function defaultPosition(width, height) {
@@ -648,6 +700,8 @@ function createPetWindow() {
   // 记下这次生效的物理尺寸：以后系统缩放变了，就按它换算回去，
   // 保证猫在屏幕上的实际大小不跟着变（见 petPixels 的注释）。
   applyPetSize();
+  // 跨屏拖动时按新显示器的缩放比例重新换算（macOS 上拖到 Retina 屏尤其重要）。
+  watchPetScaleChange();
 
   petWindow.once('ready-to-show', () => {
     petWindow.show();

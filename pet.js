@@ -388,6 +388,10 @@
     // 立刻告诉主进程「正在拖动」—— 期间它不能抢焦点，
     // 否则 blur 事件会反过来把这次拖动中断掉。
     if (api.setDragging) api.setDragging(true);
+    // 也要告诉小猫自己：拖动期间鼠标一直在动，
+    // 猫不该把「鼠标在动」当成「猫在追鼠标」——
+    // 那样它会朝镜头前倾、扭头去追光标，画面上就是「一边拖一边越变越大」。
+    if (cat && cat.setDragging) cat.setDragging(true);
     try { stage.setPointerCapture(e.pointerId); } catch (_) { /* 某些环境不支持捕获，忽略 */ }
   }
   function endDrag() {
@@ -396,6 +400,7 @@
     dragging = false;
     document.body.style.cursor = '';
     if (api.setDragging) api.setDragging(false);
+    if (cat && cat.setDragging) cat.setDragging(false);
   }
   stage.addEventListener('pointermove', e => {
     if (!dragging) return;
