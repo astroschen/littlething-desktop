@@ -1,0 +1,16 @@
+# Windows 批处理必须以 CRLF 落地。
+#
+# cmd.exe 在 LF-only 的 .bat 里，goto / call / 括号块的行为没有保证
+# （尤其在中文 Windows 的 GBK 代码页下）。所以不管克隆的人把
+# core.autocrlf 设成什么，批处理都得是 CRLF。
+#
+# text eol=crlf 的含义：仓库里存 LF（跨平台干净），检出到工作区时转成 CRLF。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 图标和字体是二进制，明确标出来，免得被当文本做换行符转换。
+*.png binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary

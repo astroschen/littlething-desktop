@@ -1,0 +1,198 @@
+(() => {
+  const cache = window.__LT_CACHE__ || {
+    config: {},
+    skins: '',
+    skin: null,
+    inputStatus: {},
+    menuItems: [],
+    openPayload: null,
+    windowLabel: ''
+  };
+
+  function invoke(cmd, args) {
+    if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+      return window.__TAURI__.core.invoke(cmd, args || {}).catch(() => {});
+    }
+    if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+      return window.__TAURI_INTERNALS__.invoke(cmd, args || {}).catch(() => {});
+    }
+    return Promise.resolve();
+  }
+
+  // 串行队列：给「一次改一个、但用户会连着改」的那类通道用。
+  //
+  // ⚠️ 为什么需要它：
+  //   Tauri 的 invoke 是**并发**的 —— 连发三次，主进程那边三次命令各跑各的
+  //   任务，谁先拿到锁谁先写。三行取色器连着拖，就可能出现「最后落盘的
+  //   反而是第一次改的那个值」。
+  //   Electron 那边的 ipcRenderer.send 是 FIFO，天然有序，不用管。
+  //
+  // 用法：queue = queue.then(() => invoke(...))，一个接一个排队。
+  let deskQueue = Promise.resolve();
+
+  function listen(eventName, cb) {
+    if (typeof cb !== 'function') return;
+    const attach = () => {
+      if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+        window.__TAURI__.event.listen(eventName, ev => cb(ev.payload)).catch(err => {
+          console.error('listen failed:', eventName, err);
+        });
+        return true;
+      }
+      return false;
+    };
+    if (attach()) return;
+    const t = setInterval(() => {
+      if (attach()) clearInterval(t);
+    }, 10);
+  }
+
+  function applyPetOpacity(cfg) {
+    if (cache.windowLabel !== 'pet' || !cfg) return;
+    const op = typeof cfg.opacity === 'number' ? cfg.opacity : 1;
+    if (document.documentElement) {
+      document.documentElement.style.opacity = String(op);
+    } else {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.opacity = String(op);
+      }, { once: true });
+    }
+  }
+
+  applyPetOpacity(cache.config);
+
+  listen('pet:config', cfg => {
+    if (cfg && typeof cfg === 'object') {
+      cache.config = cfg;
+      applyPetOpacity(cfg);
+    }
+  });
+  listen('pet:skin-cache', skin => {
+    cache.skin = skin || null;
+  });
+  listen('ui:theme-changed', theme => {
+    if (cache.config) cache.config.skinUi = theme;
+  });
+  listen('settings:skins-changed', text => {
+    if (typeof text === 'string') cache.skins = text;
+  });
+  listen('menu:items', items => {
+    if (Array.isArray(items)) cache.menuItems = items;
+  });
+  listen('input:status-changed', status => {
+    if (status && typeof status === 'object') cache.inputStatus = status;
+  });
+  listen('pet:headphone-state', hp => {
+    if (hp && typeof hp === 'object') cache.headphoneState = hp;
+  });
+
+  window.petAPI = {
+    getConfig: () => cache.config || {},
+    getSkin: () => {
+      const id = (cache.config && cache.config.skinId) || '';
+      if (!id) return null;
+      if (cache.skin && cache.skin.id === id) return cache.skin;
+      try {
+        const raw = JSON.parse(cache.skins || '{}');
+        const list = Array.isArray(raw.skins) ? raw.skins : [];
+        return list.find(s => s && s.id === id) || null;
+      } catch (_) {
+        return null;
+      }
+    },
+    getSkins: () => cache.skins || '',
+    saveSkins: text => {
+      cache.skins = String(text || '');
+      invoke('skin_save_skins', { text: cache.skins });
+    },
+    openSkinEditor: baseId => invoke('skin_open_editor', { baseId: baseId || '' }),
+    wearSkin: id => invoke('skin_wear', { id: id || '' }),
+    skinRemoved: id => invoke('skin_removed', { id: id || '' }),
+    onConfig: cb => listen('pet:config', cb),
+    onGlobalKey: cb => listen('pet:global-key', cb),
+    onGlobalMouse: cb => listen('pet:global-mouse', cb),
+    onSecretState: cb => listen('pet:secret-state', cb),
+    getHeadphoneState: () => cache.headphoneState || null,
+    onHeadphoneState: cb => listen('pet:headphone-state', cb),
+    openSettings: () => invoke('pet_open_settings'),
+    saveUiTheme: theme => invoke('settings_save_ui_theme', { theme }),
+    onUiThemeChanged: cb => listen('ui:theme-changed', cb),
+    showContextMenu: (x, y) => invoke('pet_show_context_menu', { x, y }),
+    setIgnoreMouse: ignore => invoke('pet_ignore_mouse', { ignore: !!ignore }),
+    drag: (dx, dy) => invoke('pet_drag', { dx, dy }),
+    setDragging: on => invoke('pet_dragging', { on: !!on }),
+    quit: () => invoke('pet_quit'),
+    debug: message => invoke('pet_renderer_log', { message: String(message || '') }),
+  };
+
+  window.settingsAPI = {
+    getConfig: () => cache.config || {},
+    saveConfig: config => invoke('settings_save_config', { next: config }),
+    setLanguage: language => invoke('settings_set_language', { language }),
+    saveUiTheme: theme => invoke('settings_save_ui_theme', { theme }),
+    // 桌具配色（键帽 / 键托 / 鼠标身）。
+    //
+    // ⚠️ 走独立命令 settings_save_desk，不用 saveConfig ——
+    //   saveConfig 的语义是「设置页保存完毕，关掉设置窗口」。
+    //   用户正拖着色板呢，窗口被自己关了。
+    saveDesk: desk => {
+      // 排队发，别让几次改动在主进程那边乱序到达（见 deskQueue 的注释）。
+      deskQueue = deskQueue.then(() => invoke('settings_save_desk', { next: desk || {} }));
+      return deskQueue;
+    },
+    onUiThemeChanged: cb => listen('ui:theme-changed', cb),
+    close: () => invoke('settings_close'),
+    resetPosition: () => invoke('settings_reset_position'),
+    getInputStatus: () => cache.inputStatus || {},
+    openInputPermissionSettings: () => invoke('input_open_permission_settings'),
+    openSkinEditor: baseId => invoke('skin_open_editor', { baseId: baseId || '' }),
+    openDemo: () => invoke('pet_open_demo'),
+    onSkinsChanged: cb => listen('settings:skins-changed', () => cb()),
+    getSkins: () => cache.skins || '',
+    saveSkins: text => {
+      cache.skins = String(text || '');
+      invoke('skin_save_skins', { text: cache.skins });
+    },
+    wearSkin: id => invoke('skin_wear', { id: id || '' }),
+    skinRemoved: id => invoke('skin_removed', { id: id || '' }),
+  };
+
+  window.skinEditorAPI = {
+    getConfig: () => cache.config || {},
+    saveConfig: config => invoke('skin_editor_save_config', { next: config }),
+    onUiThemeChanged: cb => listen('ui:theme-changed', cb),
+    getSkins: () => cache.skins || '',
+    saveSkins: text => {
+      cache.skins = String(text || '');
+      invoke('skin_save_skins', { text: cache.skins });
+    },
+    wearSkin: id => invoke('skin_wear', { id: id || '' }),
+    skinRemoved: id => invoke('skin_removed', { id: id || '' }),
+    skinsChanged: () => invoke('skin_changed'),
+    onOpen: cb => {
+      if (cache.openPayload) {
+        const p = cache.openPayload;
+        cache.openPayload = null;
+        queueMicrotask(() => cb(p));
+      }
+      listen('skin-editor:open', payload => cb(payload || {}));
+    },
+    close: () => invoke('skin_editor_close'),
+  };
+
+  window.menuAPI = {
+    onItems: cb => listen('menu:items', items => cb(items || [])),
+    getItems: () => cache.menuItems || [],
+    requestItems: cb => {
+      invoke('menu_get_items').then(items => {
+        if (Array.isArray(items)) {
+          cache.menuItems = items;
+          cb(items);
+        }
+      });
+    },
+    pick: action => invoke('menu_pick', { action }),
+    close: () => invoke('menu_close'),
+    onUiThemeChanged: cb => listen('ui:theme-changed', cb),
+  };
+})();

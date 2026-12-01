@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icons/logo.png" width="120" alt="小叽 logo">
+<img src="frontend/assets/icons/logo.png" width="120" alt="小叽 logo">
 
 # 小叽 · 桌面版
 
@@ -33,10 +33,10 @@
 > 透明置顶桌面打字猫咪伴侣（开箱自带 9 款手绘猫咪皮肤：叽吧猫、奶牛猫、橘猫、狸花猫、
 > 三花猫、白猫、蓝灰猫、符文猫、元首猫，支持输密码自动扭头避让防偷窥，
 > 并内置完整皮肤编辑器，支持自己动手定制或新增更多猫咪！），
-> 基于 Electron 45（Node.js 全局原生钩子 + 内置 three.js WebGL 引擎 + HTML5 Canvas）打造。
+> 基于 Tauri v2（系统原生全局钩子 + 系统 WebView 里的 three.js WebGL 引擎 + HTML5 Canvas）打造。
 > 单文件便携低耗，开箱即用。
 
-小叽（LittleThing）是一只 3D 桌面宠物。桌面版是它的 Electron 封装版本，
+小叽（LittleThing）是一只 3D 桌面宠物。桌面版是它的 Tauri 封装版本，
 把浏览器里那只小猫搬到了你的桌面上：透明无边框、永远置顶、鼠标移上去才可点。
 
 和网页版共用同一套 3D 渲染与皮肤系统，所以你在网页版做的皮肤，
@@ -51,7 +51,7 @@
 | **Linux** | — | ⚠️ X11 可用；**Wayland 会话不支持**（系统安全模型限制，无法绕过） |
 
 > **Windows 7 不支持。** 键盘钩子走的是 `WH_KEYBOARD_LL`，
-> 这套 API 在 Win7 上虽然存在，但 Electron 45 本身已经不支持 Win7。
+> 这套 API 在 Win7 上虽然存在，但 Tauri v2 依赖的 WebView2 运行时在 Win7 上也没有。
 
 > **macOS 授权说明。** 全局跟随走系统的 CGEventTap，
 > macOS 要求应用获得「辅助功能」权限，否则系统**不会报错、也不会把输入告诉它**——
@@ -126,7 +126,8 @@
 
 ### 环境要求
 
-- **Node.js ≥ 22.12**（Electron 45 的硬性要求）
+- **Rust ≥ 1.86**（`src-tauri/Cargo.toml` 里的 `rust-version`）+ **Node.js ≥ 20**
+  （只为装 `@tauri-apps/cli` 这个命令行工具）
 - **Windows 10+ / macOS 12+ / Linux(X11)** —— 三个平台都能用全局键鼠跟随，
   但 macOS 需要辅助功能授权，Linux 的 Wayland 会话不支持
 
@@ -138,47 +139,50 @@
 git clone <this-repo>
 cd littlething-desktop
 
-# 安装依赖
-pnpm install       # 或 npm install
+# 装 Tauri 的命令行工具（只需要装一次）
+npm install -g @tauri-apps/cli@^2
 
 # 开发模式运行
-pnpm start
+npm run tauri:dev
 ```
-
-> **关于 pnpm**
-> pnpm 10+ 默认不执行依赖的 postinstall 脚本，
-> 会导致 `node_modules/electron/dist` 是空的，一启动就报
-> `Electron failed to install correctly`。
-> 本项目已在 `package.json` 的 `postinstall` 里挂了 `scripts/ensure-electron.js` 兜底，
-> 缺二进制时自动从国内镜像补下（约 100~200 MB）。
 
 ### 直接用打包好的版本
 
-从 [Releases](https://github.com/astroschen/littlething-desktop/releases) 下载：
+从 [Releases](https://github.com/astroschen/littlething-desktop/releases) 下载。
+**这个 Release 页现在只发 Tauri 版**（WebView2 / WKWebView / WebKitGTK），
+Electron 版（v1）的最后一条是 v1.0.4，之后不再更新。
 
 **Windows**（x64）
 
-- `LittleThing-Setup-x.x.x.exe` —— 安装版，带开机自启和开始菜单
-- `LittleThing-x.x.x.exe` —— 便携版，双击即用，绿色无残留
+- `LittleThing-Tauri-Setup-x.x.x-x64.exe` —— 安装版，带开机自启和开始菜单
+- `LittleThing-Tauri-Portable-x.x.x-x64.exe` —— 便携版，**单个 exe**，双击即用、绿色无残留
+
+> Windows 为什么有两个包：安装版是 MSVC 编译的，exe 依赖系统的
+> VC++ 运行时（安装包会自己带上并安装它，所以双击就能用）；
+> 便携版是 GNU 编译的，CRT 和 WebView2 加载器全部静态链进去，
+> **一个文件就是全部**，拷到哪都能跑，代价是体积略大一点点。
 
 **macOS**（Apple Silicon / arm64）
 
-- `LittleThing-x.x.x-arm64.dmg` —— 拖进「应用程序」即可
+- `LittleThing-Tauri-x.x.x-arm64.dmg` —— 拖进「应用程序」即可
 
 **Linux**（x64）
 
-- `LittleThing-x.x.x-x64.AppImage` —— 免安装，`chmod +x` 后直接运行
-- `LittleThing-x.x.x-x64.deb` —— Debian / Ubuntu 安装包
+- `LittleThing-Tauri-x.x.x-x64.deb` —— Debian / Ubuntu 安装包
 
+> 名字里的 `-Tauri-` 是历史包袱：以前同一条 Release 上同时摆着 Electron 和 Tauri
+> 两套外壳的包（用户拿到手的是完全不同的两个程序，混了没法用），靠这个中缀区分。
+> 现在只剩 Tauri 了，中缀保留着，是为了跟同一条 Release 里 v1.0.4 及更早的
+> Electron 附件一眼分得开。
+>
 > 下载文件名用的是英文 `LittleThing` 而不是「小叽」：GitHub 的 Release 附件名
 > 会把非 ASCII 字符和空格剥掉，中文名上传后会被改成 `Setup.x.x.x.exe` 这种
 > 莫名其妙的字符串。构建配置里的 `artifactName` 已经固定成英文名，产物名和
 > 上传后的名字保持一致。
 
-> **macOS 只有 Apple Silicon 版本。** 全局输入钩子用的 `uiohook-napi`
-> 只提供 `darwin-arm64` 一个预编译产物，Intel Mac 没有对应的原生模块。
-> Intel Mac 暂时只能用 Rosetta 跑不了原生版 —— 等上游补出 `darwin-x64`
-> 再说。
+> **macOS 发布的是 Apple Silicon 版（arm64）。** Tauri 版的全局输入钩子是
+> 纯 Rust 直接调 CoreGraphics 的 CGEventTap，没有「只提供 arm64 预编译产物」
+> 这种限制，Intel Mac 上同样能编译能跑 —— 只是 CI 目前只打了 arm64 的包。
 
 > **macOS 首次打开需要手动放行。** 应用没有 Apple 开发者签名，
 > Gatekeeper 会拦下来。右键点图标选「打开」，或者终端里执行：
@@ -188,83 +192,125 @@ pnpm start
 
 ## 构建
 
+仓库里只有一套外壳：Tauri v2。构建需要 [Rust](https://rustup.rs/)（≥ 1.86）
+和 Tauri 的命令行工具：
+
 ```bash
-pnpm build:win     # Windows：NSIS 安装版 + 便携版
-pnpm build:mac     # macOS：dmg（仅 arm64 / Apple Silicon）
-pnpm build:linux   # Linux：AppImage + deb
+npm install -g @tauri-apps/cli@^2    # 只需要装一次
 ```
 
-产物落在 `dist/`。
+```bash
+npm run build:win     # Windows：NSIS 安装包（没有 Visual Studio 时自动退成单文件 exe）
+npm run build:mac     # macOS：dmg
+npm run build:linux   # Linux：deb
+```
 
-> macOS 的 dmg 只能在 macOS 上打，Linux 的 deb / AppImage 也需要 Linux 环境，
+产物落在 `src-tauri/target/release/bundle/`。
+
+> `build:win` 走的是 `build-support/build-tauri.bat`。它干两件事：
+> **①** 把 cargo 放上 PATH —— 有些机器的 `%USERPROFILE%\.cargo\bin` 不在 PATH 里，
+> `tauri build` 会直接报 `failed to run 'cargo metadata' ... program not found`；
+> **②** 看有没有 Visual Studio：有就出 NSIS 安装包，
+> 没有就退到 `build-windows-gnu.bat`（MinGW 那条，出**单个 exe**，不需要 VS）。
+> 两条路的产物不一样，脚本每次都会说是走的哪条。
+
+> macOS 的 dmg 只能在 macOS 上打，Linux 的 deb 需要 Linux 环境，
 > 所以跨平台发布走 CI（`.github/workflows/release.yml`）：
 > 打 `v*` tag → 三个平台各跑一个 job → 产物自动汇总到同一条 Release。
 
-构建脚本默认走**国内镜像**（`npmmirror.com`），避免直连 GitHub 下载 electron-builder
-二进制超时。需要换源时设置环境变量即可：
+### Tauri 版（v2，正式发布走的就是它）
+
+Tauri 版的安装包只有几 MB，内存占用也低一个量级。
 
 ```bash
-ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
-ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
+npm run tauri:build    # Windows：单个 exe（GNU 工具链，不需要 Visual Studio）
 ```
+
+`npm run tauri:build` 走的是 `build-support/build-windows-gnu.bat`，它用
+MinGW-w64 + `rust-lld` 链接，因此**本机没装 Visual Studio 也能打**。
+代价是要手工绕两个 Windows 特有的坑（脚本里都写了注释）：
+WebView2 的加载器要换成静态版本、以及补几个 MinGW 不导出的 MSVC CRT 符号。
+
+`npm run build:win` 走的是 `build-support/build-tauri.bat`：
+它自己把 cargo 放上 PATH（有些机器的 `.cargo\bin` 不在 PATH 里，
+`tauri build` 会直接报 `program not found`），然后看有没有 Visual Studio ——
+有就出 NSIS 安装包，没有就自动退回上面那条 GNU 路。
+
+有 Visual Studio 的话，直接用官方的路子更省事：
+
+```bash
+cargo install tauri-cli --version "^2"
+tauri build              # Windows / macOS / Linux 都能出正式安装包
+```
+
+CI 里走的就是后者（`.github/workflows/release.yml` 的 `build-tauri` job）：
+Windows 用 runner 自带的 MSVC 工具链，macOS 出 dmg，Linux 出 deb。
+
+> 两套外壳的产物**名字不同**（Tauri 侧带 `-Tauri-` 中缀）：以前同一条 Release 上
+> 两套包并存，不加中缀会互相覆盖。现在只发 Tauri 了，中缀留着是为了跟历史上
+> v1.0.4 及更早的 Electron 附件区分开。
+
+Windows 这边 CI **发两个包**：安装包（MSVC）和便携版（GNU）。
+Rust 的 MSVC 目标默认动态链接 CRT，裸 exe 需要 `vcruntime140.dll`，
+干净的机器上没有 —— 所以 MSVC 那条路只发 NSIS 安装包（它自带 VC++ Redistributable）。
+便携版走 GNU 那条路（CRT 和 WebView2 加载器全部静态链进去），
+出来就是**单个 exe**，拷到哪都能跑。
+
+macOS 这边有个 `src-tauri/Entitlements.plist`：Tauri 默认开着 hardened runtime，
+而 WKWebView 要跑 JIT，必须有 `com.apple.security.cs.allow-jit` 这两个权限，
+否则网页脚本跑不起来。
 
 ## 项目结构
 
 ```
 littlething-desktop/
-├── main.js               # Electron 主进程：窗口、托盘、IPC、配置、钩子调度
-├── preload.js            # contextBridge 暴露的 API 面
-├── password-probe.js     # 密码框探测（保密模式）
-│
-├── pet.html / pet.js     # 桌宠窗口：透明背景、穿透、拖动、右键菜单
-├── settings.html/js      # 设置窗口
-├── skin-editor.html      # 皮肤编辑器窗口
-├── editor.js             # 皮肤编辑器的桌面宿主（接存储层）
-├── menu.html/js          # 自绘右键菜单窗口（托盘和小猫共用）
-├── menu-preload.js       # 自绘菜单的 preload
-├── index.html / app.js   # 演示窗口（网页版的桌面实现）
-│
-├── input/                # 输入后端（Windows 走 koffi 直调 Win32 低层钩子）
-│
-├── assets/
-│   ├── cat.js             # 3D 小猫本体（程序化生成，含皮肤编辑器内核）
-│   ├── skins.js           # 内建皮肤、调色板、花纹绘制
-│   ├── skin-editor.js     # 编辑器面板（与网页版共享）
-│   ├── skin-store.js      # 皮肤存储层（格式与网页版完全一致）
-│   ├── three.min.js       # three.js
-│   ├── icons/             # 应用 / 托盘图标
+├── frontend/             # ⭐ 前端源码的唯一一份（Tauri 加载）
+│   ├── pet.html / pet.js # 桌宠窗口：透明背景、穿透、拖动、右键菜单
+│   ├── settings.html/js  # 设置窗口
+│   ├── skin-editor.html  # 皮肤编辑器窗口
+│   ├── editor.js         # 皮肤编辑器的桌面宿主（接存储层）
+│   ├── menu.html/js      # 自绘右键菜单窗口（托盘和小猫共用）
+│   ├── index.html/app.js # 演示窗口（网页版的桌面实现）
 │   │
-│   ├── ui-theme-vars.css  # ⭐ 共享主题变量层（两套风格 + 跨风格语义别名）
-│   ├── skin-editor.css    # 编辑器结构层
-│   ├── editor-themes.css  # 编辑器主题层
-│   ├── settings-core.css  # 设置窗口结构层
-│   ├── settings-themes.css# 设置窗口主题层
-│   ├── menu-core.css      # 右键菜单结构层
-│   ├── menu-themes.css    # 右键菜单主题层
-│   ├── demo-core.css      # 演示窗口结构层
-│   └── demo-themes.css    # 演示窗口主题层
+│   └── assets/
+│       ├── cat.js             # 3D 小猫本体（程序化生成，含皮肤编辑器内核）
+│       ├── skins.js           # 内建皮肤、调色板、花纹绘制
+│       ├── skin-editor.js     # 编辑器面板（与网页版共享）
+│       ├── skin-store.js      # 皮肤存储层（格式与网页版完全一致）
+│       ├── three.min.js       # three.js
+│       ├── icons/             # 应用 / 托盘图标
+│       │
+│       ├── ui-theme-vars.css  # ⭐ 共享主题变量层（两套风格 + 跨风格语义别名）
+│       ├── skin-editor.css    # 编辑器结构层
+│       ├── editor-themes.css  # 编辑器主题层
+│       ├── settings-core.css  # 设置窗口结构层
+│       ├── settings-themes.css# 设置窗口主题层
+│       ├── menu-core.css      # 右键菜单结构层
+│       ├── menu-themes.css    # 右键菜单主题层
+│       ├── demo-core.css      # 演示窗口结构层
+│       └── demo-themes.css    # 演示窗口主题层
+│
+├── src-tauri/            # Tauri v2 后端（Rust）：窗口、托盘、IPC、配置、输入钩子
+│   ├── src/*.rs          # 宿主层
+│   ├── tauri_bridge.js   # 给前端用的宿主 API
+│   ├── Entitlements.plist# macOS：WKWebView 要 JIT，必须带这两个权限
+│   └── capabilities/      # 权限声明
+├── build-support/        # Tauri 的 Windows 打包脚本（GNU 工具链）
 │
 ├── promo/                 # 宣传图（README 里展示的那几张）
-├── resources/hook/        # 打包进 extraResources 的原生依赖（koffi）
-├── scripts/
-│   ├── build.js           # 打包入口（清 dist → 调 electron-builder）
-│   ├── clean-dist.js      # 分批清理 dist/win-unpacked
-│   └── ensure-electron.js # 补装 Electron 二进制
-│
-└── build/icon/            # 图标源文件与生成脚本
 ```
 
 ### 架构上的几个要点
 
 **1. 两端共享一套核心，宿主各管各的。**
-`assets/cat.js`、`assets/skin-editor.js`、`assets/skins.js`、`assets/skin-store.js`
+`frontend/assets/cat.js`、`frontend/assets/skin-editor.js`、`frontend/assets/skins.js`、`frontend/assets/skin-store.js`
 与网页版**逐字节相同**。差异只在宿主层：
 网页版 `app.js` 用 localStorage，桌面版 `editor.js` 用磁盘文件。
 存储层把读写函数当参数接收，所以格式和簿记只有一处实现。
 
 **2. 每处界面都是「结构层 + 主题层」两层。**
 `*-core.css` 管布局，`*-themes.css` 管配色。
-颜色全部来自共享的 `assets/ui-theme-vars.css` —— 四处界面（设置 / 编辑器 / 菜单 / 演示）
+颜色全部来自共享的 `frontend/assets/ui-theme-vars.css` —— 四处界面（设置 / 编辑器 / 菜单 / 演示）
 只认语义别名（`--ui-text`、`--ui-panel`、`--ui-accent`…），
 不直接引用具体色值。加第三套风格只需要再加一个 `*-themes.css`。
 
@@ -280,13 +326,12 @@ Windows 上的原生菜单由系统绘制，CSS 够不着它 —— 想让它跟
 
 **5. 主进程裁决鼠标穿透。**
 窗口一旦开启穿透就收不到自己的 `mousemove`，渲染进程无法自救，
-所以穿透裁决必须由主进程用 `screen.getCursorScreenPoint()` 来做。
+所以穿透裁决必须由主进程来做（宿主侧拿光标位置，渲染层没有这个能力）。
 另有 16ms 一轮的轮询兜底 —— 即使全局钩子失败，鼠标也一定移得进猫身上。
 
 **6. 全局输入钩子跑在主进程内。**
-用 koffi 直接调 Win32 的 `WH_KEYBOARD_LL` / `WH_MOUSE_LL`，
-取代了旧的「独立 node.exe 子进程 + stdout JSON 解析」链路 ——
-省掉 69MB 运行时，少一层解析，事件直达主进程。
+直接调 Win32 的 `WH_KEYBOARD_LL` / `WH_MOUSE_LL`，事件直达主进程，
+不多开子进程、不多一层解析。
 
 **7. 菜单弹不出来是有兜底的，不是「点了没反应」。**
 自绘菜单依赖 `ready-to-show`（一次性事件，要求合成器真的产出一帧）。
@@ -353,19 +398,6 @@ Windows 上的原生菜单由系统绘制，CSS 够不着它 —— 想让它跟
 叽吧猫 · 奶牛猫 · 橘猫 · 狸花猫 · 三花猫 · 白猫 · 蓝灰猫 · 符文猫 · 元首猫
 
 ## 常见问题
-
-<details>
-<summary><b>启动报「Electron failed to install correctly」</b></summary>
-
-`node_modules/electron/dist` 是空的。pnpm 10+ 不执行依赖的 postinstall。
-
-```bash
-node node_modules/electron/install.js
-```
-
-或直接删掉 `node_modules/electron` 重装。根 `package.json` 的 `postinstall`
-已经挂了 `scripts/ensure-electron.js` 兜底，正常 `pnpm install` 不该遇到。
-</details>
 
 <details>
 <summary><b>鼠标移到猫身上点不动</b></summary>

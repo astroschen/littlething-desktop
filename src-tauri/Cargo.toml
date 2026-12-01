@@ -1,0 +1,47 @@
+[package]
+name = "littlething-cat-desktop"
+version = "1.0.5"
+description = "小叽 3D 小猫桌面版"
+authors = ["astroschen <jtar@qq.com>"]
+edition = "2021"
+rust-version = "1.86.0"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Devices",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+# ⚠️ 这里**不能**用 panic = "abort"。
+#
+# 程序里有三个常驻后台线程（60Hz 鼠标穿透 / 250ms 保密探测 / 1.2s 耳机轮询），
+# 任何一个线程 panic 都会连带整个进程被 abort 掉 —— 表现就是「程序突然卡死/没了」。
+# 现在改成默认的 unwind：panic 只带走那一个线程，主进程继续跑。
+# （配套地，代码里所有取锁都走 poison-tolerant 的 lock() 辅助函数，
+#   避免一次 panic 把所有线程连锁带走。）
+strip = true

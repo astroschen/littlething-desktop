@@ -2,11 +2,24 @@ name: Release
 
 # 打 tag 即发布：三个平台各跑一个 job，产物汇总后由 release job 挂到同一条 Release 上。
 #
+# 本仓库的 Release **只发 Tauri 版**（v2，Windows 走 WebView2、
+# macOS 走 WKWebView、Linux 走 WebKitGTK）。
+# Electron 版（v1）的源码还在仓库里，可以自己 `pnpm build:win` 在本地打，
+# 但这条流程不再给它打包 —— 它最后一条 Release 是 v1.0.4。
+#
+# 一共四个包：
+#   LittleThing-Tauri-Setup-<v>-x64.exe      Windows 安装包（NSIS，带 VC++ 运行时）
+#   LittleThing-Tauri-Portable-<v>-x64.exe   Windows 便携版（单个 exe，零依赖）
+#   LittleThing-Tauri-<v>-arm64.dmg          macOS
+#   LittleThing-Tauri-<v>-x64.deb            Linux
+#
 # 为什么用 CI 而不是本地构建：
-#   - macOS 的 dmg 只能在 macOS 上打（hdiutil），Linux 的 deb/AppImage
-#     也需要 Linux 环境，交叉构建不可靠；
-#   - uiohook-napi 的预编译产物按平台分发，Linux 那个是 glibc 版本，
-#     在 Linux runner 上打包才不会出现运行库不匹配。
+#   - macOS 的 dmg 只能在 macOS 上打（hdiutil），Linux 的 deb 需要 Linux 环境，
+#     Tauri 不支持交叉编译；
+#   - Rust 的 MSVC 目标动态链接 CRT，出来的裸 exe 依赖 vcruntime140.dll，
+#     干净的 Windows 机器上双击就是「缺少 VCRUNTIME140.dll」——
+#     所以 Windows 的**安装包**由 MSVC 那条路出，
+#     而**便携版**（要零依赖单文件）走 GNU 那条路，CRT 静态链进去。
 on:
   push:
     tags:
@@ -22,67 +35,279 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # CI runner 在 GitHub 自己的机房里，直连 GitHub Release 官方源比绕国内镜像快得多，
-  # 也不受镜像站对境外 IP 的限速影响。
-  # 本地构建仍然走 npmmirror（见 scripts/build.js 和 scripts/ensure-electron.js）。
-  ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
-  ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+  # Tauri 侧用系统 Rust + runner 自带的 Visual Studio，不需要额外镜像。
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
+  build-tauri:
+    name: Build Tauri ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
-      # 一个平台挂了不影响其它平台，最后由 release job 决定发不发。
       fail-fast: false
       matrix:
         include:
           - name: Windows
             os: windows-latest
-            command: pnpm build:win
           - name: macOS
             os: macos-latest
-            command: pnpm build:mac
           - name: Linux
             os: ubuntu-latest
-            command: pnpm build:linux
 
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
+      - name: Read the version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          # src-tauri/Cargo.toml 里第一个顶格的 version = "x.y.z" 就是包版本。
+          v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          if [ -z "$v" ]; then echo "::error::cannot read the version from src-tauri/Cargo.toml"; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "LittleThing $v"
 
-      - uses: actions/setup-node@v4
+      - name: Check that the version numbers agree
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 应用版本号有三处：package.json（Electron 侧的包信息）、
+          # src-tauri/Cargo.toml 和 src-tauri/tauri.conf.json（Tauri 用的两个）。
+          # 不一样的话，产物名里的版本号会自相矛盾（安装包一个版本、显示的另一个）。
+          pkg=$(sed -n 's/^  "version": *"\(.*\)",*$/\1/p' package.json | head -1)
+          cargo=$(sed -n 's/^version *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          conf=$(sed -n 's/^  "version": *"\(.*\)",*$/\1/p' src-tauri/tauri.conf.json | head -1)
+          echo "package.json=$pkg  Cargo.toml=$cargo  tauri.conf.json=$conf"
+          if [ "$pkg" != "$cargo" ] || [ "$pkg" != "$conf" ]; then
+            echo "::error::the version numbers disagree (package.json=$pkg Cargo.toml=$cargo tauri.conf.json=$conf)"
+            exit 1
+          fi
+
+      # --- Windows：走 MSVC，不要走仓库里的 build-windows-gnu.bat ---
+      #
+      # ⚠️ 那条 GNU 路（rust-lld + MSVC-CRT shim + 把 WebView2Loader.dll.lib
+      #   换成静态库）是给**本机没有 Visual Studio** 的人用的。
+      #   webview2-com-sys 只在非 MSVC 目标上才动态链接 WebView2Loader.dll：
+      #       #[cfg_attr(target_env = "msvc",  link(name = "WebView2LoaderStatic", kind = "static"))]
+      #       #[cfg_attr(not(target_env = "msvc"), link(name = "WebView2Loader.dll"))]
+      #   MSVC 目标本来就静态链接，runner 上又自带 Visual Studio，
+      #   走官方路径最省事，也最不容易在半夜的 CI 里翻车。
+      - name: Set up the MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install the Tauri CLI
+        # 用 npm 装而不是 cargo install —— 前者几十秒，后者要编五分钟。
+        # 只装到 CI 机器上，不进 package.json。
+        run: npm install -g @tauri-apps/cli@^2
 
-      - name: Build
-        run: ${{ matrix.command }}
+      - name: Install the Linux prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # webkit2gtk 4.1 是 Tauri v2 需要的（4.0 那套在 Ubuntu 24.04 上已经被删了）；
+          # appindicator 在 24.04 上是 ayatana 那版。两个都写了备选，
+          # 是为了 runner 镜像换版本时不至于整 job 挂掉。
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+          sudo apt-get install -y --no-install-recommends \
+            libayatana-appindicator3-dev || sudo apt-get install -y --no-install-recommends libappindicator3-dev
+          sudo apt-get install -y --no-install-recommends \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: tauri build --bundles nsis
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        env:
+          # Apple Silicon 上的 macOS 要求二进制**至少有 ad-hoc 签名**才能跑。
+          # "-" 就是 ad-hoc：不需要证书、不需要开发者账号，Gatekeeper 也不会拦
+          # （本地打开时用户还是要在「系统设置 → 隐私与安全性」里点一次允许）。
+          APPLE_SIGNING_IDENTITY: "-"
+        run: tauri build --bundles dmg
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: tauri build --bundles deb
+
+      - name: Collect the artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v='${{ steps.ver.outputs.version }}'
+          mkdir -p dist-tauri
+          # ⚠️ **只发安装包，不发那个单独的 exe。**
+          #   Rust 的 MSVC 目标默认是**动态**链接 CRT 的，出来的 exe 要依赖
+          #   vcruntime140.dll / msvcp140.dll —— 干净的 Windows 机器上没有这两个文件，
+          #   双击就是「缺少 VCRUNTIME140.dll」。
+          #   Tauri 的 NSIS 安装包会自己带上并安装 VC++ Redistributable，所以能用。
+          #   想要「单文件、零依赖」的 exe，走下面那个 build-portable job
+          #   （GNU 路线，CRT 是静态链进去的）。
+          for f in src-tauri/target/release/bundle/nsis/*.exe; do
+            cp "$f" "dist-tauri/LittleThing-Tauri-Setup-$v-x64.exe"
+          done
+          ls -l dist-tauri
+          test -f "dist-tauri/LittleThing-Tauri-Setup-$v-x64.exe" || {
+            echo "::error::the NSIS installer was not produced"; exit 1; }
+
+      - name: Collect the artifacts (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v='${{ steps.ver.outputs.version }}'
+          # 别把架构写死 —— macos-latest 现在是 Apple Silicon，
+          # 但 runner 换代的时候可能变。uname -m 最老实。
+          arch=$(uname -m)
+          mkdir -p dist-tauri
+          shopt -s nullglob
+          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
+          if [ ${#dmgs[@]} -eq 0 ]; then
+            echo "::error::no dmg was produced (looked in src-tauri/target/release/bundle/dmg/)"
+            exit 1
+          fi
+          for f in "${dmgs[@]}"; do
+            cp "$f" "dist-tauri/LittleThing-Tauri-$v-$arch.dmg"
+          done
+          ls -l dist-tauri
+
+      - name: Collect the artifacts (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v='${{ steps.ver.outputs.version }}'
+          mkdir -p dist-tauri
+          for f in src-tauri/target/release/bundle/deb/*.deb; do
+            cp "$f" "dist-tauri/LittleThing-Tauri-$v-x64.deb"
+          done
+          ls -l dist-tauri
+          test -f "dist-tauri/LittleThing-Tauri-$v-x64.deb" || {
+            echo "::error::the deb was not produced"; exit 1; }
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.name }}
-          # 只收真正要给用户下载的安装包。
-          # latest.yml / *.blockmap 是 electron-updater 的元数据，本项目没有接自动更新，
-          # 附上去只会让人误以为点一下就能升级。
-          path: |
-            dist/*.exe
-            dist/*.dmg
-            dist/*.AppImage
-            dist/*.deb
+          name: dist-tauri-${{ matrix.name }}
+          path: dist-tauri/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # --- Windows 便携版（单个 exe，零依赖）----------------------------------------
+  #
+  # 为什么单独一个 job，不跟上面那个 Windows 合并：
+  #   两条路的**工具链不一样** ——
+  #     安装包（上面那个 job）：MSVC。Rust 的 MSVC 目标链的是**动态** CRT，
+  #       出来的 exe 依赖 vcruntime140.dll / msvcp140.dll，
+  #       干净的机器上双击就报「缺少 VCRUNTIME140.dll」，
+  #       所以只能发 NSIS 安装包（它自带 VC++ Redistributable）。
+  #     便携版（这个 job）：GNU（MinGW-w64 + rust-lld）。CRT 和 WebView2Loader
+  #       全部静态链进去，出来就是**一个 exe**，双击即用、零依赖、绿色无残留。
+  #   混在一个 job 里的话，cargo 的 target 目录和 RUSTFLAGS 会互相打架
+  #   （一个要 MSVC 的 CRT、一个要 shim.a），拆开最省事。
+  #
+  # ⚠️ 这条路依赖 runner 镜像里的 MinGW-w64（通常在 C:\mingw64\bin）。
+  #   少数镜像版本上那个 gcc 出过问题，所以下面先探测，探不到就用 choco 装一个。
+  build-portable:
+    name: Build Windows portable (single file exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          if [ -z "$v" ]; then echo "::error::cannot read the version from src-tauri/Cargo.toml"; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Set up the GNU Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          # ⚠️ 必须是 windows-gnu 目标。
+          #   默认的 msvc 目标链的是**动态** CRT —— 便携版要的是零依赖单文件。
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          rustup default stable-x86_64-pc-windows-gnu
+          rustc -vV
+
+      - name: Locate MinGW-w64
+        shell: pwsh
+        run: |
+          $gcc = 'C:\mingw64\bin\gcc.exe'
+          if (-not (Test-Path $gcc)) {
+            Write-Host '::warning::MinGW-w64 is not in the runner image - installing it with choco'
+            choco install mingw --no-progress -y
+            $gcc = 'C:\ProgramData\mingw64\mingw64\bin\gcc.exe'
+          }
+          if (-not (Test-Path $gcc)) { throw 'MinGW-w64 (gcc) not found' }
+          $bin = Split-Path -Parent $gcc
+          Write-Host "using gcc: $gcc"
+          # 用 AppendAllText 而不是 Out-File：后者在 Windows PowerShell 里会带 BOM，
+          # BOM 混进环境变量名里，GITHUB_ENV 那一行就废了。
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "MINGW_BIN=$bin`n")
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "MSYS_BIN=C:\msys64\usr\bin`n")
+
+      - name: Build (GNU, single file exe)
+        shell: cmd
+        env:
+          # ⚠️ RUSTFLAGS 是按空格切分的，所以 shim 所在的临时目录**不能有空格**。
+          #   bat 会取 %TEMP% 的 8.3 短路径来绕开，但短路径不一定存在
+          #   （卷上关掉 8.3 就没有），这里直接指定一个没有空格的路径，省事。
+          TEMP: C:\lt-tmp
+          TMP: C:\lt-tmp
+        run: build-support\build-windows-gnu.bat
+
+      - name: Collect the artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          v='${{ steps.ver.outputs.version }}'
+          mkdir -p dist-tauri
+          src=src-tauri/target/release/littlething-cat-desktop.exe
+          test -f "$src" || { echo "::error::the exe was not produced"; exit 1; }
+          cp "$src" "dist-tauri/LittleThing-Tauri-Portable-$v-x64.exe"
+          ls -l dist-tauri
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-tauri-portable
+          path: dist-tauri/*
           if-no-files-found: error
           retention-days: 7
 
   release:
     name: Publish release
-    needs: build
+    needs: [build-tauri, build-portable]
+    # ⚠️ 只在**打 tag** 时才发 Release。
+    #   workflow_dispatch 可以在任意分支上手动触发，那是用来「只验证能不能编出来」的
+    #   —— 如果这里不拦，refs/heads/main 上跑一次就会创建一个叫 "main" 的垃圾 Release。
+    #
+    # 四个包（Win 安装包 / Win 便携版 / macOS dmg / Linux deb）**缺一不发**：
+    #   少一个的话，下载页上就是残缺的一套，用户得自己猜哪个该下哪个。
+    if: always() && needs.build-tauri.result == 'success' && needs.build-portable.result == 'success' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -101,5 +326,4 @@ jobs:
           files: |
             artifacts/*.exe
             artifacts/*.dmg
-            artifacts/*.AppImage
             artifacts/*.deb

@@ -1,0 +1,1655 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod config;
+mod input;
+mod secret;
+
+use config::{
+    debug_log, get_worn_skin, load_config, read_skins, save_config, tr, write_skins, Config,
+    Position,
+};
+use input::{get_cursor_pos, open_permission_settings, InputController};
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tauri::{
+    image::Image,
+    tray::{MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+const BASE_W: f64 = 420.0;
+const BASE_H: f64 = 360.0;
+const BRIDGE_JS: &str = include_str!("tauri_bridge.js");
+const TRAY_PNG: &[u8] = include_bytes!("../icons/tray.png");
+
+/// 右键菜单窗口的 label。
+///
+/// ⚠️ 菜单窗口**整个生命周期只建一次**，之后反复 hide / show。
+///
+/// 之前是「每次右键都新建一个窗口，label 用 menu-1 / menu-2 / …」。
+/// 之所以要换 label，是因为 Tauri v2 里 `close()` / `destroy()` 都是
+/// **往事件循环投递一条消息**（异步），函数返回时窗口**还在**，
+/// 所以「关掉旧的 + 立刻用同一个 label 建新的」必然撞 label。
+///
+/// 但这个绕法有更贵的问题：**新建 WebView2 窗口这件事本身**在 Windows 上
+/// 不能在 UI 线程里做（详见 `build_window_off_ui_thread` 的注释），
+/// 而「关旧 + 建新」又必须保证顺序，否则会留下一个关不掉的野窗口。
+/// 复用同一个窗口把这两个问题一起解决了：
+///   - 不用建新 WebView2 → 不可能触发 wry#583 的死锁；
+///   - 不用 destroy → 不用操心异步 close 的顺序；
+///   - 顺带还快了：菜单是「show 一个已经加载好的窗口」，不是「现建一个」。
+const MENU_LABEL: &str = "menu";
+
+/// 菜单窗口的固定尺寸（逻辑像素）。
+const MENU_W: f64 = 216.0;
+const MENU_H: f64 = 176.0;
+
+/// 在独立线程上建窗口。
+///
+/// ⚠️ Windows 上 WebView2 有个著名的死锁（wry#583）：
+///    **在 WebView2 自己的回调里同步创建第二个 WebView2，整个 UI 线程会永久卡死。**
+///    表现就是「右键弹菜单 → 整个程序卡住」，而且因为卡的是 UI 线程，
+///    托盘、菜单、设置页全都点不动了。
+///
+///    而同步的 `#[tauri::command]` 和托盘事件回调**都跑在 UI 线程上** ——
+///    也就是都跑在 WebView2 的 IPC 回调里。所以凡是「要新建窗口」的地方，
+///    都必须绕开 UI 线程。
+///
+///    Tauri 官方也是这么要求的（tauri/src/webview/mod.rs 的注释原文）：
+///    > On Windows, this function deadlocks when used in a synchronous command
+///    > or event handlers ... You should use `async` commands and separate
+///    > threads when creating webviews.
+///
+///    建好之后 `build()` 立刻返回，窗口真正出现在屏幕上要等事件循环处理完
+///    排队的消息 —— 对设置页/演示页/皮肤编辑器这种「开一次用一会儿」的窗口
+///    完全无感。
+fn build_window_off_ui_thread<F>(f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    std::thread::spawn(f);
+}
+
+/// 取锁。
+///
+/// 用 `unwrap_or_else(|e| e.into_inner())` 而不是 `unwrap()`：
+/// 任何一个线程 panic 之后，这把 Mutex 就被「毒化」，之后每次 `lock()` 都返回 Err。
+/// 用 `unwrap()` 的话，一次 panic 会**连锁**把所有用到这把锁的线程全部带走；
+/// 再叠加 release profile 的 `panic = "abort"`，就是「整个程序当场闪退」。
+/// 这里宁可拿到一把可能不完整的锁，也不让一次 panic 引发连锁反应。
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 带时间戳的调试日志（毫秒级 Unix 时间）。
+fn debug_log_ts(tag: &str) {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    debug_log(&format!("[{}] {}", ms, tag));
+}
+
+/// 右键菜单的运行时状态。
+struct MenuState {
+    /// 当前菜单是不是开着（false = 没开或者已经关掉）
+    open: bool,
+    /// 菜单窗口刚被显示的时刻 —— 用来挡「刚弹出就被自己的失焦事件关掉」
+    shown_at: Option<Instant>,
+    /// 菜单当前的**逻辑**矩形 (x, y, w, h) —— 用来判断光标是不是还停在菜单上
+    rect: Option<(f64, f64, f64, f64)>,
+    /// 菜单所在那块屏幕的缩放比（光标物理坐标 -> 逻辑坐标要用）
+    scale: f64,
+    /// 菜单弹出**之前**系统前台窗口的句柄（HWND 存成整数）。
+    ///
+    /// ⚠️ 为什么存 isize 而不是 HWND：
+    ///    HWND 是 windows crate 里的裸指针包装（`*mut c_void`），
+    ///    要跨线程共享就得操心 Send/Sync；存成整数这些问题全没了。
+    ///
+    /// ⚠️ 每次 show 都要更新、close 的时候用完清掉：
+    ///    菜单窗口是「常驻 + hide/show」的设计，状态不会随窗口销毁而清空，
+    ///    留着旧值的话下次关菜单会把焦点还给一个早就没意义的窗口。
+    prev_fg: Option<isize>,
+}
+
+struct AppState {
+    config: Mutex<Config>,
+    input: Mutex<InputController>,
+    pet_dragging: AtomicBool,
+    pet_ignoring_mouse: AtomicBool,
+    last_secret_state: AtomicBool,
+    is_quitting: AtomicBool,
+    pet_logical_pos: Mutex<Option<(f64, f64)>>,
+    headphone_state: Mutex<audio::HeadphoneState>,
+    menu: Mutex<MenuState>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct MenuItem {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<&'static str>,
+}
+
+fn context_menu_items(lang: &str) -> Vec<MenuItem> {
+    vec![
+        MenuItem { kind: "item", label: Some(tr(lang, "togglePet")), action: Some("toggle-pet") },
+        MenuItem { kind: "item", label: Some(tr(lang, "settings")), action: Some("settings") },
+        MenuItem { kind: "item", label: Some(tr(lang, "resetPosition")), action: Some("reset-position") },
+        MenuItem { kind: "separator", label: None, action: None },
+        MenuItem { kind: "item", label: Some(tr(lang, "quit")), action: Some("quit") },
+    ]
+}
+
+fn pet_size(cfg: &Config) -> (f64, f64) {
+    (
+        (BASE_W * cfg.scale).round(),
+        (BASE_H * cfg.scale).round(),
+    )
+}
+
+fn default_position(app: &AppHandle, width: f64, height: f64) -> Position {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let area = mon.work_area();
+        let sf = mon.scale_factor();
+        let ax = area.position.x as f64 / sf;
+        let ay = area.position.y as f64 / sf;
+        let aw = area.size.width as f64 / sf;
+        let ah = area.size.height as f64 / sf;
+        return Position {
+            x: ax + aw - width - 32.0,
+            y: ay + ah - height - 32.0,
+        };
+    }
+    Position { x: 800.0, y: 500.0 }
+}
+
+fn is_position_visible(app: &AppHandle, pos: &Position, width: f64, height: f64) -> bool {
+    if !pos.x.is_finite() || !pos.y.is_finite() {
+        return false;
+    }
+    let min_visible = 80.0;
+    if let Ok(monitors) = app.available_monitors() {
+        return monitors.into_iter().any(|mon| {
+            let area = mon.work_area();
+            let sf = mon.scale_factor();
+            let ax = area.position.x as f64 / sf;
+            let ay = area.position.y as f64 / sf;
+            let aw = area.size.width as f64 / sf;
+            let ah = area.size.height as f64 / sf;
+            let overlap_w = (pos.x + width).min(ax + aw) - pos.x.max(ax);
+            let overlap_h = (pos.y + height).min(ay + ah) - pos.y.max(ay);
+            overlap_w >= min_visible && overlap_h >= min_visible
+        });
+    }
+    true
+}
+
+fn resolve_position(app: &AppHandle, cfg: &mut Config, width: f64, height: f64) -> Position {
+    if let Some(ref saved) = cfg.position {
+        if is_position_visible(app, saved, width, height) {
+            return saved.clone();
+        }
+        cfg.position = None;
+        save_config(app, cfg);
+    }
+    default_position(app, width, height)
+}
+
+fn build_init_script(
+    app: &AppHandle,
+    window_label: &str,
+    open_payload: Option<serde_json::Value>,
+) -> String {
+    let state = app.state::<AppState>();
+    let cfg = lock(&state.config).clone();
+    let skins = read_skins(app);
+    let skin = get_worn_skin(app, &cfg.skin_id);
+    let input_status = lock(&state.input).status();
+    let menu_items = context_menu_items(&cfg.language);
+    let headphone_state = lock(&state.headphone_state).clone();
+
+    let cache = serde_json::json!({
+        "config": cfg,
+        "skins": skins,
+        "skin": skin,
+        "inputStatus": input_status,
+        "menuItems": menu_items,
+        "openPayload": open_payload,
+        "windowLabel": window_label,
+        "headphoneState": headphone_state,
+    });
+    format!("window.__LT_CACHE__ = {};\n{}", cache, BRIDGE_JS)
+}
+
+fn create_pet_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("pet") {
+        let _ = win.show();
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (w, h, pos, always_on_top) = {
+        let mut cfg = lock(&state.config);
+        let (w, h) = pet_size(&cfg);
+        let pos = resolve_position(app, &mut cfg, w, h);
+        (w, h, pos, cfg.always_on_top)
+    };
+    *lock(&state.pet_logical_pos) = Some((pos.x, pos.y));
+    let init_js = build_init_script(app, "pet", None);
+
+    let builder = WebviewWindowBuilder::new(app, "pet", WebviewUrl::App("pet.html".into()))
+        .title("小叽")
+        .inner_size(w, h)
+        .position(pos.x, pos.y)
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .skip_taskbar(true)
+        .always_on_top(always_on_top)
+        .initialization_script(&init_js);
+
+    if let Ok(win) = builder.build() {
+        let _ = win.set_ignore_cursor_events(true);
+        state.pet_ignoring_mouse.store(true, Ordering::Relaxed);
+        let app_clone = app.clone();
+        win.on_window_event(move |event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let st = app_clone.state::<AppState>();
+                if !st.is_quitting.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    if let Some(w) = app_clone.get_webview_window("pet") {
+                        let _ = w.hide();
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn create_settings_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (theme, title) = {
+        let cfg = lock(&state.config);
+        let t = if cfg.skin_ui == "doodle" { "doodle" } else { "glass" };
+        (t, tr(&cfg.language, "settingsTitle"))
+    };
+    let init_js = build_init_script(app, "settings", None);
+    let url = format!("settings.html?theme={}", theme);
+    // ⚠️ 建窗口必须放到独立线程上：同步 command 跑在 UI 线程上，
+    //    在那儿建 WebView2 会踩 wry#583 的死锁，整个程序卡住。
+    //    详见 `build_window_off_ui_thread`。
+    let app = app.clone();
+    build_window_off_ui_thread(move || {
+        let result = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
+            .title(title)
+            .inner_size(440.0, 560.0)
+            .resizable(false)
+            .center()
+            .initialization_script(&init_js)
+            .build();
+        match result {
+            Ok(win) => {
+                let _ = win.set_focus();
+            }
+            Err(err) => debug_log(&format!("[settings] build failed: {}", err)),
+        }
+    });
+}
+
+fn create_skin_editor_window(app: &AppHandle, base_id: &str) {
+    let payload = serde_json::json!({ "baseId": base_id });
+    if let Some(win) = app.get_webview_window("skin-editor") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = win.emit("skin-editor:open", payload);
+        return;
+    }
+    let state = app.state::<AppState>();
+    let title = {
+        let cfg = lock(&state.config);
+        tr(&cfg.language, "skinEditorTitle")
+    };
+    let init_js = build_init_script(app, "skin-editor", Some(payload));
+    let base_id = base_id.to_string();
+    // ⚠️ 建窗口必须放到独立线程上 —— 详见 `build_window_off_ui_thread`。
+    let app = app.clone();
+    build_window_off_ui_thread(move || {
+        let result = WebviewWindowBuilder::new(
+            &app,
+            "skin-editor",
+            WebviewUrl::App("skin-editor.html".into()),
+        )
+        .title(title)
+        .inner_size(1240.0, 860.0)
+        .min_inner_size(1000.0, 700.0)
+        .center()
+        .initialization_script(&init_js)
+        .build();
+        match result {
+            Ok(win) => {
+                let _ = win.set_focus();
+            }
+            Err(err) => debug_log(&format!("[skin-editor] build failed: {}", err)),
+        }
+        let _ = base_id;
+    });
+}
+
+fn show_demo_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("demo") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (theme, title) = {
+        let cfg = lock(&state.config);
+        let t = if cfg.skin_ui == "doodle" { "doodle" } else { "glass" };
+        (t, tr(&cfg.language, "demoTitle"))
+    };
+    let init_js = build_init_script(app, "demo", None);
+    let url = format!("index.html?theme={}", theme);
+    // ⚠️ 建窗口必须放到独立线程上 —— 详见 `build_window_off_ui_thread`。
+    let app = app.clone();
+    build_window_off_ui_thread(move || {
+        let result = WebviewWindowBuilder::new(&app, "demo", WebviewUrl::App(url.into()))
+            .title(title)
+            .inner_size(1040.0, 860.0)
+            .center()
+            .initialization_script(&init_js)
+            .build();
+        match result {
+            Ok(win) => {
+                let _ = win.set_focus();
+            }
+            Err(err) => debug_log(&format!("[demo] build failed: {}", err)),
+        }
+    });
+}
+
+/// 记下当前系统前台窗口（HWND）。
+///
+/// ⚠️ 菜单为了收键盘事件（Esc / 方向键）必须自己拿焦点，
+///    关菜单的时候不把焦点还回去，用户在密码框里打的字就丢了 ——
+///    保密模式的意义打折扣。
+///    所以**弹菜单之前**先把当时的前台窗口记下来。
+#[cfg(target_os = "windows")]
+fn capture_foreground_window() -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            None
+        } else {
+            Some(hwnd.0 as isize)
+        }
+    }
+}
+
+/// 非 Windows 上没有 HWND 这回事，记不了。
+#[cfg(not(target_os = "windows"))]
+fn capture_foreground_window() -> Option<isize> {
+    None
+}
+
+/// 取窗口所属进程的 PID。
+///
+/// 用来判断「这个 HWND 是不是我们自己进程的窗口」。
+/// 纯 Win32 调用，不用等事件循环 —— 这点很重要：
+/// 下面区分自家窗口还要用 Tauri 的 `hwnd()`（同步往返，慢），
+/// 而 `SetForegroundWindow` 越早调越容易成功（见 `restore_focus_blocking`）。
+#[cfg(target_os = "windows")]
+fn window_process_id(raw: isize) -> Option<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let mut pid: u32 = 0;
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32)) == 0 {
+            return None;
+        }
+    }
+    Some(pid)
+}
+
+/// 非 Windows 上取不到进程号。
+#[cfg(not(target_os = "windows"))]
+fn window_process_id(_raw: isize) -> Option<u32> {
+    None
+}
+
+/// 这个 HWND 是不是我们自己某个窗口？是的话返回它的 label。
+///
+/// ⚠️ `hwnd()` 是**同步的事件循环往返**（post 一条消息然后等回包），
+///    只能从**后台线程**调 —— 在 UI 线程上调就是自己等自己，直接死锁。
+#[cfg(target_os = "windows")]
+fn own_window_label(app: &AppHandle, raw: isize) -> Option<&'static str> {
+    for label in ["pet", "settings", "skin-editor", "demo", MENU_LABEL] {
+        if let Some(win) = app.get_webview_window(label) {
+            if let Ok(h) = win.hwnd() {
+                if h.0 as isize == raw {
+                    return Some(label);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 非 Windows 上认不出自家窗口。
+#[cfg(not(target_os = "windows"))]
+fn own_window_label(_app: &AppHandle, _raw: isize) -> Option<&'static str> {
+    None
+}
+
+/// 把键盘焦点还给菜单弹出前的那个窗口。
+///
+/// ⚠️ 必须放到**后台线程**上做：
+///    下面要分「自家窗口 / 别的进程的窗口」，前者得调 Tauri 的 `hwnd()`，
+///    那玩意是**同步的事件循环往返**（post 一条消息然后等回包）。
+///    `close_context_menu()` 是被同步 command 调到的 —— 同步 command 跑在 UI 线程上，
+///    在那儿等事件循环回包就是自己等自己，直接死锁。
+///    （同一个坑见 `build_window_off_ui_thread` 的注释。）
+fn restore_focus_after_menu(app: &AppHandle, prev_fg: Option<isize>) {
+    let Some(raw) = prev_fg else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || restore_focus_blocking(&app, raw));
+}
+
+/// 真正还焦点的地方（跑在后台线程上）。
+fn restore_focus_blocking(app: &AppHandle, raw: isize) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        unsafe {
+            // 那个窗口已经被关了 —— 什么都不做。
+            if !IsWindow(hwnd).as_bool() {
+                return;
+            }
+        }
+
+        // 自家窗口，还是别的进程的窗口？
+        //
+        // ⚠️ 用 PID 判（纯 Win32，不用等事件循环）：
+        //    分自家窗口还要用 Tauri 的 `hwnd()`（同步往返，慢），
+        //    而 `SetForegroundWindow` 越早调越容易成功 ——
+        //    Windows 的前台锁规定「拥有前台窗口的进程才能抢前台」，
+        //    菜单刚藏起来的时候前台很可能已经易主了。
+        if window_process_id(raw) == Some(std::process::id()) {
+            // 自家窗口：桌宠**不还**焦点 —— 桌宠抢焦点会让用户在密码框里没法打字
+            // （跟 Electron 的 `prev !== petWindow` 一个态度）；
+            // 别的自家窗口（设置页 / 皮肤编辑器…）用 Tauri 的 `set_focus()` 还，
+            // 比裸调 SetForegroundWindow 稳。
+            if let Some(label) = own_window_label(app, raw) {
+                // 菜单本身也不还：它已经藏起来了，focus 一个看不见的窗口没意义。
+                if label != "pet" && label != MENU_LABEL {
+                    if let Some(win) = app.get_webview_window(label) {
+                        let _ = win.set_focus();
+                    }
+                }
+            }
+            return;
+        }
+
+        // 别的进程的窗口（用户的编辑器、终端……）。
+        // SetForegroundWindow 有前台锁限制，失败就静默忽略 ——
+        // 跟 Electron 的 `try { prev.focus() } catch (_) {}` 一个态度。
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, raw);
+    }
+}
+
+/// 关掉当前右键菜单，并把焦点还给菜单弹出前的那个窗口。
+///
+/// ⚠️ 用 `hide()` 而不是 `close()` / `destroy()`：
+///   - `close()` / `destroy()` 在 Tauri v2 里都是**往事件循环投递一条消息**（异步），
+///     函数返回时窗口**还在**，「关掉旧的 + 立刻用同一个 label 建新的」必然撞 label；
+///   - `destroy()` 还会真的拆掉 WebView2，从 WebView2 自己的回调里调它有死锁风险；
+///   - `hide()` 只是把窗口藏起来，WebView2 还活着 —— 下次右键直接 show 出来，
+///     **一个 WebView2 都不用新建**，也就彻底避开了 wry#583 的死锁。
+///
+/// 菜单窗口整个生命周期只建一次，label 恒为 [`MENU_LABEL`]。
+fn close_context_menu(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let prev_fg = {
+        let mut menu = lock(&state.menu);
+        menu.open = false;
+        // 焦点只还一次：用完就清掉。
+        menu.prev_fg.take()
+    };
+    // ⚠️ 顺序：**先藏菜单，再还焦点**。
+    //    反过来的话，正在隐藏的菜单窗口还会继续吃焦点，
+    //    焦点刚还回去又被它抢走（Windows 上 hide 是异步生效的）。
+    if let Some(win) = app.get_webview_window(MENU_LABEL) {
+        let _ = win.hide();
+    }
+    // 焦点还给菜单弹出前的那个窗口 ——
+    // 用户在密码框里打字时点了右键菜单，菜单一关键盘焦点就没了，
+    // 接着打字会丢字，保密模式的意义打折扣。
+    restore_focus_after_menu(app, prev_fg);
+}
+
+/// 只把菜单藏起来，**不还焦点**。
+///
+/// ⚠️ 用户点菜单外面关菜单时必须走这条：
+///    他刚点了别的窗口，那个窗口现在就该有焦点，
+///    我们把焦点抢回来等于跟用户作对。
+fn hide_menu_only(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    {
+        let mut menu = lock(&state.menu);
+        menu.open = false;
+        // 焦点不还，记下来的 HWND 也一并作废。
+        menu.prev_fg = None;
+    }
+    if let Some(win) = app.get_webview_window(MENU_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+/// 建菜单窗口（整个进程只建一次）。
+///
+/// 放在 `setup()` 里、事件循环启动之前 —— 这时候建窗口是安全的：
+/// wry#583 的死锁要求「在 WebView2 的回调里建 WebView2」，
+/// 而 setup() 既不在回调里，也没有别的 WebView2 在跑。
+/// 桌宠窗口 `pet` 也是这么建的，能正常跑出来，说明这条路是通的。
+fn create_menu_window(app: &AppHandle) {
+    if app.get_webview_window(MENU_LABEL).is_some() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let theme = {
+        let cfg = lock(&state.config);
+        if cfg.skin_ui == "doodle" { "doodle" } else { "glass" }
+    };
+    let init_js = build_init_script(app, MENU_LABEL, None);
+    let url = format!("menu.html?theme={}", theme);
+    let builder = WebviewWindowBuilder::new(app, MENU_LABEL, WebviewUrl::App(url.into()))
+        .title("小叽 · 菜单")
+        .inner_size(MENU_W, MENU_H)
+        .position(0.0, 0.0)
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .initialization_script(&init_js);
+
+    match builder.build() {
+        Ok(win) => {
+            let app_clone = app.clone();
+            win.on_window_event(move |event| {
+                match event {
+                    WindowEvent::Focused(false) => on_menu_blurred(&app_clone),
+                    WindowEvent::Focused(true) => debug_log_ts("menu: Focused(true)"),
+                    _ => {}
+                }
+            });
+        }
+        Err(err) => {
+            debug_log(&format!("[menu] build failed: {}", err));
+        }
+    }
+}
+
+fn show_context_menu(app: &AppHandle, screen_x: f64, screen_y: f64) {
+    let state = app.state::<AppState>();
+    // ⚠️ 焦点要在这之前记：菜单一旦 show 出来就会自己抢焦点，
+    //    那时候再问系统「谁是前台窗口」，问到的就是菜单自己了。
+    let prev_fg = capture_foreground_window();
+    let theme = {
+        let cfg = lock(&state.config);
+        if cfg.skin_ui == "doodle" { "doodle" } else { "glass" }
+    };
+    let menu_w = MENU_W;
+    let menu_h = MENU_H;
+
+    // ---- 定位 ---------------------------------------------------------
+    //
+    // ⚠️ 缩放比必须用「光标所在那块屏幕」的，不能用主屏的。
+    //    多显示器、或者主屏 100% 而副屏 150% 时，按主屏缩放比换算出来的
+    //    逻辑坐标会落到别的位置 —— 表现就是「点了没反应 / 菜单跑偏了」。
+    let mut screen_scale = 1.0;
+    if let Ok(monitors) = app.available_monitors() {
+        for mon in monitors {
+            let area = mon.work_area();
+            let (px, py) = (area.position.x as f64, area.position.y as f64);
+            let (pw, ph) = (area.size.width as f64, area.size.height as f64);
+            if screen_x >= px && screen_x <= px + pw && screen_y >= py && screen_y <= py + ph {
+                screen_scale = mon.scale_factor();
+                break;
+            }
+        }
+    }
+    let mut x = screen_x / screen_scale;
+    let mut y = screen_y / screen_scale;
+
+    // 把菜单夹回工作区里（贴边时翻到另一边）。
+    if let Ok(monitors) = app.available_monitors() {
+        for mon in monitors {
+            let area = mon.work_area();
+            let sf = mon.scale_factor();
+            let ax = area.position.x as f64 / sf;
+            let ay = area.position.y as f64 / sf;
+            let aw = area.size.width as f64 / sf;
+            let ah = area.size.height as f64 / sf;
+            if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
+                if x + menu_w > ax + aw - 8.0 {
+                    x = (x - menu_w).max(ax + 8.0);
+                }
+                if y + menu_h > ay + ah - 8.0 {
+                    y = (y - menu_h).max(ay + 8.0);
+                }
+                break;
+            }
+        }
+    }
+
+    // ---- 显示 ---------------------------------------------------------
+    //
+    // 菜单窗口是复用的：不存在就现建一个（建在独立线程上，见
+    // `build_window_off_ui_thread`），存在就直接挪位置 + 显示。
+    let Some(win) = app.get_webview_window(MENU_LABEL) else {
+        // 菜单窗口还没建出来 —— 建一个。建在独立线程上，避开 wry#583 的死锁。
+        let app_clone = app.clone();
+        let theme = theme.to_string();
+        build_window_off_ui_thread(move || {
+            let state = app_clone.state::<AppState>();
+            let init_js = build_init_script(&app_clone, MENU_LABEL, None);
+            let url = format!("menu.html?theme={}", theme);
+            let builder = WebviewWindowBuilder::new(&app_clone, MENU_LABEL, WebviewUrl::App(url.into()))
+                .title("小叽 · 菜单")
+                .inner_size(MENU_W, MENU_H)
+                .position(x, y)
+                .transparent(true)
+                .decorations(false)
+                .resizable(false)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .initialization_script(&init_js);
+            match builder.build() {
+                Ok(w) => {
+                    let app2 = app_clone.clone();
+                    w.on_window_event(move |event| {
+                        if let WindowEvent::Focused(false) = event {
+                            on_menu_blurred(&app2);
+                        }
+                    });
+                    let _ = w.set_focus();
+                    {
+                        let mut menu = lock(&state.menu);
+                        menu.open = true;
+                        menu.shown_at = Some(Instant::now());
+                        // 菜单是在后台线程上建出来的，焦点可能还没被抢走，
+                        // 但记的还是「弹菜单之前」的那个窗口 —— 不能等建完再记。
+                        menu.prev_fg = prev_fg;
+                    }
+                }
+                Err(err) => debug_log(&format!("[menu] build failed: {}", err)),
+            }
+        });
+        return;
+    };
+
+    // 主题可能跟建窗口那一刻不一样（用户在设置页换过风格）——推一次。
+    debug_log_ts("menu: show begin");
+    let _ = win.emit("ui:theme-changed", theme);
+    debug_log_ts("menu: emitted theme");
+    let lang = lock(&state.config).language.clone();
+    let _ = win.emit("menu:items", context_menu_items(&lang));
+    debug_log_ts("menu: emitted items");
+    let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+    debug_log_ts("menu: set_position");
+    {
+        let mut menu = lock(&state.menu);
+        menu.open = true;
+        menu.shown_at = Some(Instant::now());
+        menu.rect = Some((x, y, menu_w, menu_h));
+        menu.scale = screen_scale;
+        // 记下「菜单弹出前的前台窗口」，关菜单时还焦点用。
+        menu.prev_fg = prev_fg;
+    }
+    let _ = win.show();
+    debug_log_ts("menu: show() returned");
+    let _ = win.set_focus();
+    debug_log_ts("menu: set_focus() returned");
+}
+
+/// 菜单窗口失焦。
+///
+/// 这里有两个坑，缺一个都会让菜单「弹不出来」或「刚弹出就没」：
+///
+/// 1. **刚显示时的焦点抖动**：显示菜单的过程中焦点会来回跳，
+///    这时候收到的 `Focused(false)` 不是用户点的 —— 直接关的话，
+///    菜单会「闪一下就没了」。
+/// 2. **自激**：关菜单本身也会引发一次 `Focused(false)`，
+///    如果不加判断，就会变成「关 → 失焦 → 再关」的循环。
+///
+/// 所以要判断两件事：菜单是不是开着，以及它是不是**刚显示**。
+fn on_menu_blurred(app: &AppHandle) {
+    debug_log_ts("menu: Focused(false)");
+    let state = app.state::<AppState>();
+    {
+        let menu = lock(&state.menu);
+        // 菜单没开着 —— 这是我们主动 hide 时收到的，忽略。
+        if !menu.open {
+            return;
+        }
+        // 刚显示，焦点还在抖，别关。
+        if let Some(t) = menu.shown_at {
+            if t.elapsed() < Duration::from_millis(400) {
+                return;
+            }
+        }
+    }
+
+    // ⚠️ 焦点被抢走有两种情况，只有一種该关菜单：
+    //
+    //   1. 用户点了别的窗口 / 别的程序 → 菜单该关；
+    //   2. **光标还停在菜单上** —— 这不是用户点了外面，
+    //      只是焦点抖了一下。
+    //
+    // 第 2 种在实际使用里非常常见：菜单是弹在**光标底下**的，
+    // 右键按下的一瞬间菜单就出现了，随后的鼠标事件全落在菜单上；
+    // 桌宠窗口那边一被激活，菜单就莫名失焦 —— 表现就是「菜单刚弹出就没了」。
+    //
+    // 判据：失焦时看光标还在不在菜单矩形里。
+    // 在 → 当作抖动，不关；不在 → 用户真的点了外面，关掉。
+    {
+        let menu = lock(&state.menu);
+        if let (Some((rx, ry, rw, rh)), Some((cx, cy))) = (menu.rect, get_cursor_pos()) {
+            let sf = if menu.scale > 0.0 { menu.scale } else { 1.0 };
+            let lx = cx / sf;
+            let ly = cy / sf;
+            let pad = 8.0;
+            if lx >= rx - pad && lx <= rx + rw + pad && ly >= ry - pad && ly <= ry + rh + pad {
+                debug_log_ts("menu: blur ignored (cursor is still over the menu)");
+                return;
+            }
+        }
+    }
+
+    // ⚠️ 走「只藏不还焦点」那条路：能走到这里说明用户点了菜单外面，
+    //    他刚点的那个窗口现在就该有焦点 —— 我们抢回来是在跟用户作对。
+    hide_menu_only(app);
+}
+
+fn apply_ignore_mouse(app: &AppHandle, win: &WebviewWindow, ignore: bool) {
+    let state = app.state::<AppState>();
+    let prev = state.pet_ignoring_mouse.swap(ignore, Ordering::Relaxed);
+    if prev != ignore {
+        debug_log_ts(&format!("pet: set_ignore_cursor_events({})", ignore));
+        let _ = win.set_ignore_cursor_events(ignore);
+    }
+}
+
+/// 桌宠窗口的几何信息（物理像素 + 缩放比）。
+type PetGeometry = (i32, i32, u32, u32, f64);
+
+/// 查一次桌宠窗口的几何。
+///
+/// ⚠️ Tauri 的窗口查询是**同步**的：往事件循环 post 一条消息，然后等回包。
+///    60Hz 每帧查三次 = 每秒 250 次事件循环往返。主进程一忙（比如右键弹菜单，
+///    要新建一个 WebView2 窗口，几百毫秒），这条线程就整条卡住，
+///    鼠标穿透裁决跟着失灵 —— 表现就是「菜单弹出来之后鼠标点不动猫」。
+///    所以把查询单独拆出来，让调用方自己决定多久查一次。
+fn query_pet_geometry(app: &AppHandle) -> Option<PetGeometry> {
+    let win = app.get_webview_window("pet")?;
+    let pos = win.outer_position().ok()?;
+    let size = win.outer_size().ok()?;
+    let sf = win.scale_factor().ok()?;
+    Some((pos.x, pos.y, size.width, size.height, sf))
+}
+
+/// 用已查好的几何做命中测试（光标是否落在桌宠窗口里）。
+fn pet_hit_test(geom: PetGeometry, cx: f64, cy: f64) -> bool {
+    let (px, py, pw, ph, sf) = geom;
+    #[cfg(target_os = "macos")]
+    let (cur_x, cur_y) = (cx * sf, cy * sf);
+    #[cfg(not(target_os = "macos"))]
+    let (cur_x, cur_y) = (cx, cy);
+    let pad = 4.0 * sf;
+    cur_x >= px as f64 - pad
+        && cur_x <= px as f64 + pw as f64 + pad
+        && cur_y >= py as f64 - pad
+        && cur_y <= py as f64 + ph as f64 + pad
+}
+
+fn update_ignore_from_cursor(app: &AppHandle) {
+    update_ignore_with_geometry(app, query_pet_geometry(app));
+}
+
+/// 用（可能已经缓存好的）几何做鼠标穿透裁决。
+fn update_ignore_with_geometry(app: &AppHandle, geom: Option<PetGeometry>) {
+    let Some(win) = app.get_webview_window("pet") else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    if state.pet_dragging.load(Ordering::Relaxed) {
+        apply_ignore_mouse(app, &win, false);
+        return;
+    }
+    let Some((cx, cy)) = get_cursor_pos() else {
+        return;
+    };
+    let Some(geom) = geom else {
+        return;
+    };
+    apply_ignore_mouse(app, &win, !pet_hit_test(geom, cx, cy));
+}
+
+fn apply_login_item(enabled: bool) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+            KEY_SET_VALUE, REG_SZ,
+        };
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+            .encode_utf16()
+            .collect();
+        let name: Vec<u16> = "LittleThing\0".encode_utf16().collect();
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+            .is_ok()
+            {
+                if enabled {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let val_str = format!("\"{}\"\0", exe.display());
+                        let val_u16: Vec<u16> = val_str.encode_utf16().collect();
+                        let bytes = std::slice::from_raw_parts(
+                            val_u16.as_ptr() as *const u8,
+                            val_u16.len() * 2,
+                        );
+                        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
+                    }
+                } else {
+                    let _ = RegDeleteValueW(hkey, PCWSTR(name.as_ptr()));
+                }
+                let _ = RegCloseKey(hkey);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let plist = std::path::PathBuf::from(home)
+                .join("Library/LaunchAgents/com.workbuddy.littlething.cat.plist");
+            if enabled {
+                if let Ok(exe) = std::env::current_exe() {
+                    let content = format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.workbuddy.littlething.cat</string>
+  <key>ProgramArguments</key><array><string>{}</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"#,
+                        exe.display()
+                    );
+                    if let Some(dir) = plist.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(plist, content);
+                }
+            } else {
+                let _ = std::fs::remove_file(plist);
+            }
+        }
+    }
+}
+
+fn apply_config(app: &AppHandle, next: serde_json::Value) {
+    let state = app.state::<AppState>();
+    let (cfg, hook_changed, want_keys, want_mouse) = {
+        let mut cfg = lock(&state.config);
+        let was_keys = cfg.global_keys;
+        let was_mouse = cfg.global_mouse;
+
+        let mut merged = serde_json::to_value(&*cfg).unwrap_or_default();
+        if let (Some(base), Some(patch)) = (merged.as_object_mut(), next.as_object()) {
+            for (k, v) in patch {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        if let Ok(updated) = serde_json::from_value::<Config>(merged) {
+            *cfg = updated;
+        }
+        save_config(app, &cfg);
+        let changed = was_keys != cfg.global_keys || was_mouse != cfg.global_mouse;
+        (cfg.clone(), changed, cfg.global_keys, cfg.global_mouse)
+    };
+
+    if hook_changed {
+        let mut ctrl = lock(&state.input);
+        ctrl.start(app.clone(), want_keys, want_mouse);
+    }
+
+    if !cfg.secret_mode && state.last_secret_state.swap(false, Ordering::Relaxed) {
+        let _ = app.emit(
+            "pet:secret-state",
+            serde_json::json!({ "isPassword": false, "dir": 1 }),
+        );
+    }
+
+    apply_login_item(cfg.auto_launch);
+
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.set_title(tr(&cfg.language, "settingsTitle"));
+    }
+    if let Some(win) = app.get_webview_window("demo") {
+        let _ = win.set_title(tr(&cfg.language, "demoTitle"));
+    }
+    if let Some(win) = app.get_webview_window("skin-editor") {
+        let _ = win.set_title(tr(&cfg.language, "skinEditorTitle"));
+    }
+    if let Some(win) = app.get_webview_window("pet") {
+        let (w, h) = pet_size(&cfg);
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        let _ = win.set_always_on_top(cfg.always_on_top);
+        let skin = get_worn_skin(app, &cfg.skin_id);
+        let _ = app.emit("pet:skin-cache", skin);
+        let _ = app.emit("pet:config", &cfg);
+    }
+}
+
+fn toggle_pet(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("pet") {
+        if win.is_visible().unwrap_or(true) {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+        }
+    } else {
+        // 桌宠窗口没了才需要重建 —— 建窗口不能放在 UI 线程上（wry#583）。
+        let app = app.clone();
+        build_window_off_ui_thread(move || create_pet_window(&app));
+    }
+}
+
+fn bring_pet_on_screen(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (_w, _h, pos) = {
+        let mut cfg = lock(&state.config);
+        let (w, h) = pet_size(&cfg);
+        let pos = default_position(app, w, h);
+        cfg.position = Some(pos.clone());
+        save_config(app, &cfg);
+        (w, h, pos)
+    };
+    *lock(&state.pet_logical_pos) = Some((pos.x, pos.y));
+    if let Some(win) = app.get_webview_window("pet") {
+        let _ = win.set_position(tauri::LogicalPosition::new(pos.x, pos.y));
+        let _ = win.show();
+    } else {
+        // 同上：重建窗口不能放在 UI 线程上（wry#583）。
+        let app = app.clone();
+        build_window_off_ui_thread(move || create_pet_window(&app));
+    }
+}
+
+fn broadcast_ui_theme(app: &AppHandle, theme: &str) {
+    let val = if theme == "doodle" { "doodle" } else { "glass" };
+    for label in ["settings", "skin-editor", "demo", MENU_LABEL] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("ui:theme-changed", val);
+        }
+    }
+}
+
+// ==================== Tauri Commands ====================
+
+#[tauri::command]
+fn pet_open_settings(app: AppHandle) {
+    create_settings_window(&app);
+}
+
+#[tauri::command]
+fn pet_open_demo(app: AppHandle) {
+    show_demo_window(&app);
+}
+
+#[tauri::command]
+fn pet_show_context_menu(app: AppHandle, x: f64, y: f64) {
+    show_context_menu(&app, x, y);
+}
+
+#[tauri::command]
+fn pet_ignore_mouse(app: AppHandle, ignore: bool) {
+    if let Some(win) = app.get_webview_window("pet") {
+        if !ignore {
+            apply_ignore_mouse(&app, &win, false);
+        } else {
+            update_ignore_from_cursor(&app);
+        }
+    }
+}
+
+#[tauri::command]
+fn pet_drag(app: AppHandle, dx: f64, dy: f64) {
+    let state = app.state::<AppState>();
+    let allow = lock(&state.config).allow_drag;
+    if !allow {
+        return;
+    }
+    state.pet_dragging.store(true, Ordering::Relaxed);
+    let Some(win) = app.get_webview_window("pet") else {
+        return;
+    };
+    let mut pos_guard = lock(&state.pet_logical_pos);
+    let (cx, cy) = match *pos_guard {
+        Some(p) => p,
+        None => {
+            if let (Ok(p), Ok(sf)) = (win.outer_position(), win.scale_factor()) {
+                (p.x as f64 / sf, p.y as f64 / sf)
+            } else {
+                return;
+            }
+        }
+    };
+    let nx = cx + dx;
+    let ny = cy + dy;
+    *pos_guard = Some((nx, ny));
+    let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
+    let mut cfg = lock(&state.config);
+    cfg.position = Some(Position { x: nx, y: ny });
+    save_config(&app, &cfg);
+}
+
+#[tauri::command]
+fn pet_dragging(app: AppHandle, on: bool) {
+    let state = app.state::<AppState>();
+    state.pet_dragging.store(on, Ordering::Relaxed);
+    if let Some(win) = app.get_webview_window("pet") {
+        if on {
+            apply_ignore_mouse(&app, &win, false);
+        } else {
+            update_ignore_from_cursor(&app);
+        }
+    }
+}
+
+#[tauri::command]
+fn pet_quit(app: AppHandle) {
+    let state = app.state::<AppState>();
+    state.is_quitting.store(true, Ordering::Relaxed);
+    lock(&state.input).stop();
+    app.exit(0);
+}
+
+#[tauri::command]
+fn pet_renderer_log(app: AppHandle, message: String) {
+    if lock(&app.state::<AppState>().config).debug {
+        debug_log(&format!("renderer: {}", message));
+    }
+}
+
+#[tauri::command]
+fn settings_set_language(app: AppHandle, language: String) {
+    let lang = if language == "en" { "en" } else { "zh" };
+    apply_config(&app, serde_json::json!({ "language": lang }));
+}
+
+#[tauri::command]
+fn settings_save_config(app: AppHandle, next: serde_json::Value) {
+    apply_config(&app, next);
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.close();
+    }
+}
+
+#[tauri::command]
+fn settings_save_ui_theme(app: AppHandle, theme: String) {
+    let val = if theme == "doodle" { "doodle" } else { "glass" };
+    let state = app.state::<AppState>();
+    {
+        let mut cfg = lock(&state.config);
+        if cfg.skin_ui == val {
+            return;
+        }
+        cfg.skin_ui = val.to_string();
+        save_config(&app, &cfg);
+    }
+    broadcast_ui_theme(&app, val);
+}
+
+// 桌具配色（键帽 / 键托 / 鼠标身）：独立通道，**立即存盘**。
+//
+// ⚠️ 为什么不能复用 settings_save_config：
+//   那条命令的语义是「设置页保存完毕，把设置窗口关掉」—— 复用了会在
+//   用户拖色板的时候把窗口关掉。
+//
+// ⚠️ 为什么立即存盘、不等用户点「保存」：
+//   和「界面风格」一个道理 —— 颜色是「看到什么」而不是「做了什么」。
+//   桌宠就开在旁边，拖色板时它实时变色，拖完就是最终结果。
+#[tauri::command]
+fn settings_save_desk(app: AppHandle, next: serde_json::Value) {
+    let cap = hex_color(next.get("cap").and_then(|v| v.as_str()), "#fbfbf3");
+    let tray = hex_color(next.get("tray").and_then(|v| v.as_str()), "#22231f");
+    let mouse = hex_color(next.get("mouse").and_then(|v| v.as_str()), "#fbfbf3");
+    apply_config(
+        &app,
+        serde_json::json!({ "deskCap": cap, "deskTray": tray, "deskMouse": mouse }),
+    );
+}
+
+// 颜色只认 #rgb / #rrggbb —— 别的（"red"、空、手改配置写坏的）一律退回默认值。
+// 一个坏颜色会让前端的 THREE.Color.set() 抛异常，把整只猫带走。
+fn hex_color(value: Option<&str>, fallback: &str) -> String {
+    let s = match value {
+        Some(v) => v.trim().to_ascii_lowercase(),
+        None => return fallback.to_string(),
+    };
+    if !s.starts_with('#') {
+        return fallback.to_string();
+    }
+    let body = &s[1..];
+    let ok = (body.len() == 6 || body.len() == 3) && body.chars().all(|c| c.is_ascii_hexdigit());
+    if ok {
+        s
+    } else {
+        fallback.to_string()
+    }
+}
+
+#[tauri::command]
+fn skin_editor_save_config(app: AppHandle, next: serde_json::Value) {
+    let theme = next
+        .get("skinUi")
+        .and_then(|v| v.as_str())
+        .unwrap_or("glass");
+    settings_save_ui_theme(app, theme.to_string());
+}
+
+#[tauri::command]
+fn settings_close(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.close();
+    }
+}
+
+#[tauri::command]
+fn settings_reset_position(app: AppHandle) {
+    bring_pet_on_screen(&app);
+}
+
+#[tauri::command]
+fn input_open_permission_settings() {
+    open_permission_settings();
+}
+
+#[tauri::command]
+fn skin_save_skins(app: AppHandle, text: String) {
+    write_skins(&app, &text);
+    for label in ["pet", "settings", "skin-editor", "demo"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("settings:skins-changed", &text);
+        }
+    }
+}
+
+#[tauri::command]
+fn skin_wear(app: AppHandle, id: String) {
+    if id.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let cfg = {
+        let mut cfg = lock(&state.config);
+        cfg.skin_id = id.clone();
+        save_config(&app, &cfg);
+        cfg.clone()
+    };
+    if let Some(win) = app.get_webview_window("pet") {
+        let skin = get_worn_skin(&app, &id);
+        let _ = win.emit("pet:skin-cache", skin);
+        let _ = win.emit("pet:config", &cfg);
+    }
+}
+
+#[tauri::command]
+fn skin_removed(app: AppHandle, id: String) {
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut cfg = lock(&state.config);
+        if cfg.skin_id != id {
+            return;
+        }
+        cfg.skin_id.clear();
+        save_config(&app, &cfg);
+        cfg.clone()
+    };
+    if let Some(win) = app.get_webview_window("pet") {
+        let _ = win.emit("pet:skin-cache", serde_json::Value::Null);
+        let _ = win.emit("pet:config", &updated);
+    }
+}
+
+#[tauri::command]
+fn skin_open_editor(app: AppHandle, base_id: String) {
+    create_skin_editor_window(&app, &base_id);
+}
+
+#[tauri::command]
+fn skin_editor_close(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("skin-editor") {
+        let _ = win.close();
+    }
+}
+
+#[tauri::command]
+fn skin_changed(app: AppHandle) {
+    let text = read_skins(&app);
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.emit("settings:skins-changed", &text);
+    }
+}
+
+#[tauri::command]
+fn menu_get_items(app: AppHandle) -> Vec<MenuItem> {
+    let lang = lock(&app.state::<AppState>().config).language.clone();
+    context_menu_items(&lang)
+}
+
+#[tauri::command]
+fn menu_pick(app: AppHandle, action: String) {
+    close_context_menu(&app);
+    match action.as_str() {
+        "toggle-pet" => toggle_pet(&app),
+        "settings" => create_settings_window(&app),
+        "reset-position" => bring_pet_on_screen(&app),
+        "quit" => pet_quit(app),
+        _ => {}
+    }
+}
+
+#[tauri::command]
+fn menu_close(app: AppHandle) {
+    close_context_menu(&app);
+}
+
+// ==================== 托盘 / 睡眠唤醒 ====================
+
+/// 托盘图标的 id。
+///
+/// ⚠️ 必须有 id：睡眠唤醒后要重建托盘（睡眠期间 Explorer 可能重启过，
+///    之前注册的图标就失效了 —— 跟 Windows 的 TaskbarCreated 一个道理）。
+///    没有 id 就摘不掉旧的，Tauri 内部会同时留着两个图标，
+///    表现为「任务栏上多出两只小猫」。
+const TRAY_ID: &str = "main";
+
+/// 睡多久算「睡过了」（毫秒）。
+///
+/// 阈值不能太小：机器偶尔卡一下、或者被别的程序短暂挂起，
+/// 两次 tick 之间的时间也会拉长。5 秒足够宽松，
+/// 又比真实的睡眠（几十秒到几小时）短得多。
+const WAKE_GAP_MS: u64 = 5000;
+
+/// 建托盘图标。
+///
+/// ⚠️ 抽成函数是有原因的：睡眠唤醒后要重建托盘，
+///    重建时得用**完全一样**的 id / 图标 / 提示 / 右键事件，
+///    复制一遍代码早晚会跟这边走样。
+///
+/// ⚠️ 必须在 **UI 线程**上建：托盘图标底层是个隐藏窗口
+///    （tray-icon crate 里的 `CreateWindowExW`），
+///    窗口的消息要靠它所属线程的消息循环派发 ——
+///    在别的线程上建，图标就点不动了。
+fn create_tray(app: &AppHandle, lang: &str) {
+    let Ok(icon) = Image::from_bytes(TRAY_PNG) else {
+        return;
+    };
+    let app_tray = app.clone();
+    let _ = TrayIconBuilder::<tauri::Wry>::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip(tr(lang, "trayTip"))
+        .on_tray_icon_event(move |_tray, event| {
+            if let TrayIconEvent::Click {
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } = event
+            {
+                // 用事件自带的坐标，而不是现去问系统要光标位置 ——
+                // 事件里这个坐标就是点在图标上的那个点，更准。
+                debug_log_ts(&format!("tray: click at ({},{})", position.x, position.y));
+                show_context_menu(&app_tray, position.x, position.y);
+            }
+        })
+        .build(app);
+}
+
+/// 开机以来的毫秒数（Win32）。
+#[cfg(target_os = "windows")]
+fn tick_count_ms() -> u64 {
+    use windows::Win32::System::SystemInformation::GetTickCount64;
+    unsafe { GetTickCount64() }
+}
+
+/// 非 Windows：拿 Unix 时间凑合一下（同样包含睡眠期间流逝的时间）。
+#[cfg(not(target_os = "windows"))]
+fn tick_count_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 睡眠/唤醒后的恢复动作。
+///
+/// 对应 Electron 版的 `handleWakeUp()`：
+///   · 关掉可能已经僵住的菜单窗口（睡眠期间渲染进程可能卡住）
+///   · 重建托盘图标（睡眠期间 Explorer 可能重启过，图标注册失效了）
+///   · 重新算一次鼠标穿透裁决（睡眠时光标位置可能变了）
+fn handle_wake_up(app: &AppHandle) {
+    debug_log_ts("system: woke up, recovering");
+
+    // 菜单窗口如果还挂着（多半是卡住的），先藏起来。
+    // ⚠️ 不还焦点：刚醒过来的时候焦点该在哪由系统说了算，
+    //    我们在这儿抢一把，用户刚解锁就看到窗口抢焦点，反而更糟。
+    hide_menu_only(app);
+
+    // 穿透状态重新裁决 —— 睡眠时光标可能不在猫身上。
+    update_ignore_from_cursor(app);
+
+    // 托盘图标重建。
+    // ⚠️ 必须在 UI 线程上做：托盘图标底层是个隐藏窗口，
+    //    摘掉旧的（DestroyWindow）和建新的都得到它所属的线程上做。
+    let lang = lock(&app.state::<AppState>().config).language.clone();
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // 旧的先摘掉 —— 不摘的话 Tauri 内部会同时留着两个图标。
+        drop(app_clone.remove_tray_by_id(TRAY_ID));
+        create_tray(&app_clone, &lang);
+    });
+}
+
+/// 睡眠/唤醒检测线程。
+///
+/// ⚠️ 为什么不用 Tauri 自带的电源事件：
+///    `tauri::RunEvent::Resumed` / `Suspended` 在 **Windows 上压根不会触发** ——
+///    wry 只在移动端分支里处理它们（tauri-runtime-wry 的 lib.rs 里有注释说明）。
+///    所以只能自己实现：记下上一次的时间戳，醒来时看间隔，
+///    间隔超过阈值就认为机器睡过了。
+///
+/// ⚠️ 用 `GetTickCount64()`（开机以来的毫秒数）而不是 `Instant`：
+///    前者**包含睡眠期间流逝的时间**，睡一觉回来间隔直接跳到几万毫秒。
+///    （休眠 hibernate 会把计数还原成休眠前的值，表现为计数**倒退**，
+///    这种情况也得当成醒过来 —— 见下面的 `now < last`。）
+///
+/// ⚠️ 这个线程必须是**安静**的：1 秒一次的检测不能刷日志，
+///    只有真的检测到「睡过了」才记一行。
+fn spawn_wake_detector(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut last = tick_count_ms();
+        loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            let now = tick_count_ms();
+            // 间隔超过阈值 → 机器睡过了；
+            // 计数倒退 → 从休眠恢复（系统时间被还原了），也算醒过来。
+            let woke = now < last || now - last > WAKE_GAP_MS;
+            last = now;
+            if woke {
+                handle_wake_up(&app);
+            }
+        }
+    });
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("pet") {
+                let _ = win.show();
+            }
+        }))
+        .manage(AppState {
+            config: Mutex::new(Config::default()),
+            input: Mutex::new(InputController::new()),
+            pet_dragging: AtomicBool::new(false),
+            pet_ignoring_mouse: AtomicBool::new(true),
+            last_secret_state: AtomicBool::new(false),
+            is_quitting: AtomicBool::new(false),
+            pet_logical_pos: Mutex::new(None),
+            headphone_state: Mutex::new(audio::HeadphoneState::default()),
+            menu: Mutex::new(MenuState {
+                open: false,
+                shown_at: None,
+                rect: None,
+                scale: 1.0,
+                prev_fg: None,
+            }),
+        })
+        .invoke_handler(tauri::generate_handler![
+            pet_open_settings,
+            pet_open_demo,
+            pet_show_context_menu,
+            pet_ignore_mouse,
+            pet_drag,
+            pet_dragging,
+            pet_quit,
+            pet_renderer_log,
+            settings_set_language,
+            settings_save_config,
+            settings_save_ui_theme,
+            settings_save_desk,
+            skin_editor_save_config,
+            settings_close,
+            settings_reset_position,
+            input_open_permission_settings,
+            skin_save_skins,
+            skin_wear,
+            skin_removed,
+            skin_open_editor,
+            skin_editor_close,
+            skin_changed,
+            menu_get_items,
+            menu_pick,
+            menu_close,
+        ])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let handle = app.handle().clone();
+            let cfg = load_config(&handle);
+            let want_keys = cfg.global_keys;
+            let want_mouse = cfg.global_mouse;
+            let auto_launch = cfg.auto_launch;
+            let lang = cfg.language.clone();
+
+            {
+                let state = handle.state::<AppState>();
+                *lock(&state.config) = cfg;
+            }
+
+            create_pet_window(&handle);
+            // 菜单窗口也只建一次，之后反复 hide / show。
+            // 放在 setup() 里建是安全的：这时事件循环还没跑，不在 WebView2 的回调里，
+            // 不会踩 wry#583 的死锁。
+            create_menu_window(&handle);
+
+            if want_keys || want_mouse {
+                input::prompt_permission_if_needed();
+                let state = handle.state::<AppState>();
+                lock(&state.input).start(handle.clone(), want_keys, want_mouse);
+            }
+
+            apply_login_item(auto_launch);
+
+            // System Tray
+            create_tray(&handle, &lang);
+
+            // 睡眠/唤醒检测线程 —— 见 spawn_wake_detector 的注释。
+            spawn_wake_detector(&handle);
+
+            // 60Hz cursor hit-test fallback for transparent click-through + fallback mousemove
+            let app_cursor = handle.clone();
+            std::thread::spawn(move || {
+                let mut last_cursor: Option<(f64, f64)> = None;
+                // 桌宠窗口的几何缓存到本地，4Hz 刷新一次。
+                // 理由见 query_pet_geometry 的注释：窗口查询是同步的事件循环往返，
+                // 60Hz 每帧查三次会把主进程压垮，主进程一忙鼠标穿透就失灵。
+                let mut geom: Option<PetGeometry> = None;
+                let mut tick: u32 = 0;
+                loop {
+                    std::thread::sleep(Duration::from_millis(16));
+                    tick = tick.wrapping_add(1);
+                    if tick % 15 == 0 || geom.is_none() {
+                        geom = query_pet_geometry(&app_cursor);
+                    }
+                    update_ignore_with_geometry(&app_cursor, geom);
+                    let st = app_cursor.state::<AppState>();
+                    let global_mouse = lock(&st.config).global_mouse;
+                    if global_mouse && !lock(&st.input).is_running() {
+                        if let Some((cx, cy)) = get_cursor_pos() {
+                            let moved = last_cursor
+                                .map(|(lx, ly)| (cx - lx).abs() >= 0.5 || (cy - ly).abs() >= 0.5)
+                                .unwrap_or(true);
+                            if moved {
+                                last_cursor = Some((cx, cy));
+                                input::emit_mouse_move(&app_cursor, cx, cy);
+                            }
+                        }
+                    }
+                }
+            });
+
+            // 250ms secret mode probe + auto-retry input hook when Accessibility permission is granted
+            let app_secret = handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let state = app_secret.state::<AppState>();
+                let (secret_on, want_keys, want_mouse) = {
+                    let cfg = lock(&state.config);
+                    (cfg.secret_mode, cfg.global_keys, cfg.global_mouse)
+                };
+                if want_keys || want_mouse {
+                    let mut ctrl = lock(&state.input);
+                    if !ctrl.is_running() && ctrl.is_trusted() {
+                        ctrl.start(app_secret.clone(), want_keys, want_mouse);
+                    }
+                }
+                if secret_on {
+                    if let Some(res) = secret::probe_password_field() {
+                        let prev = state
+                            .last_secret_state
+                            .swap(res.is_password, Ordering::Relaxed);
+                        if prev != res.is_password {
+                            if let Some(win) = app_secret.get_webview_window("pet") {
+                                let mut dir = 1;
+                                if let (Ok(p), Ok(s), Ok(sf)) =
+                                    (win.outer_position(), win.outer_size(), win.scale_factor())
+                                {
+                                    #[cfg(target_os = "macos")]
+                                    let cx = p.x as f64 / sf + (s.width as f64 / sf) / 2.0;
+                                    #[cfg(not(target_os = "macos"))]
+                                    let cx = p.x as f64 + s.width as f64 / 2.0;
+                                    dir = if res.cursor_x >= cx { 1 } else { -1 };
+                                }
+                                let _ = app_secret.emit(
+                                    "pet:secret-state",
+                                    serde_json::json!({ "isPassword": res.is_password, "dir": dir }),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+
+            // Headphone + Now Playing / Lyrics polling thread
+            let app_audio = handle.clone();
+            std::thread::spawn(move || {
+                let mut tick: u32 = 0;
+                loop {
+                    let hp_on = lock(&app_audio.state::<AppState>().config).headphone_mode;
+                    if hp_on {
+                        let fetch_np = tick % 2 == 0;
+                        let next = audio::poll_headphone_state(fetch_np);
+                        let st = app_audio.state::<AppState>();
+                        let mut guard = lock(&st.headphone_state);
+                        let changed = if fetch_np {
+                            *guard != next
+                        } else {
+                            guard.connected != next.connected
+                                || guard.device_name != next.device_name
+                                || guard.audio_active != next.audio_active
+                        };
+                        if changed {
+                            if fetch_np {
+                                *guard = next.clone();
+                            } else {
+                                guard.connected = next.connected;
+                                guard.device_name = next.device_name;
+                                guard.audio_active = next.audio_active;
+                                if !next.connected {
+                                    guard.playing = false;
+                                    guard.title.clear();
+                                    guard.artist.clear();
+                                    guard.lyrics.clear();
+                                }
+                            }
+                            let snapshot = guard.clone();
+                            drop(guard);
+                            let _ = app_audio.emit("pet:headphone-state", &snapshot);
+                        }
+                    } else {
+                        let st = app_audio.state::<AppState>();
+                        let mut guard = lock(&st.headphone_state);
+                        if guard.connected {
+                            *guard = audio::HeadphoneState::default();
+                            let snapshot = guard.clone();
+                            drop(guard);
+                            let _ = app_audio.emit("pet:headphone-state", &snapshot);
+                        }
+                    }
+                    tick = tick.wrapping_add(1);
+                    std::thread::sleep(Duration::from_millis(1200));
+                }
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running LittleThing");
+}
