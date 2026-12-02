@@ -65,12 +65,12 @@
       stWorking: '全局跟随已就绪',
       stWorkingDetail: '猫会跟着你的键盘和鼠标动。',
       stNeedPerm: 'macOS 需要「辅助功能」授权',
-      stNeedPermDetail: '没有这个授权，系统不会把你在别的软件里的输入告诉小叽。点下面的按钮打开系统设置，把小叽打开开关，然后重启小叽。',
+      stNeedPermDetail: '没有这个授权，系统不会把你在别的软件里的输入告诉小叽。点下面的按钮打开系统设置，把小叽打开开关，小叽会自动重新装上监听（不用重启）。',
       // 「输入监控」是另一个授权（监听键盘事件专用）。
       // Tauri 版走原生 CGEventTap，要的是它；Electron 版走 libuiohook，要的是「辅助功能」。
       // 写死一句会让一半的用户照着找错开关。
       stNeedPermInput: 'macOS 需要「输入监控」授权',
-      stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开，然后重启小叽。',
+      stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开，小叽会自动重新装上监听（不用重启）。',
       stNeedPermBtn: '打开系统设置',
       stWayland: '当前是 Wayland 会话，不支持全局跟随',
       stWaylandDetail: '你在用 Wayland 桌面会话，它出于安全考虑不告诉程序「别的窗口里发生了什么」，这是系统设计，没有办法绕开。切回 X11 会话就能用了。不受影响的部分：鼠标依然能点、能拖动猫咪，只是猫眼睛不会跟着外部光标转。',
@@ -145,9 +145,9 @@
       stWorking: 'Global follow is ready',
       stWorkingDetail: 'The cat will move along with your keyboard and mouse.',
       stNeedPerm: 'macOS needs "Accessibility" permission',
-      stNeedPermDetail: 'Without this permission the system will not tell LittleThing what you type in other apps. Hit the button below to open System Settings, turn LittleThing on, then restart it.',
+      stNeedPermDetail: 'Without this permission the system will not tell LittleThing what you type in other apps. Hit the button below to open System Settings, turn LittleThing on — the listener is reinstalled automatically, no restart needed.',
       stNeedPermInput: 'macOS needs "Input Monitoring" permission',
-      stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring, turn LittleThing on, then restart it.',
+      stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring, turn LittleThing on — the listener is reinstalled automatically, no restart needed.',
       stNeedPermBtn: 'Open System Settings',
       stWayland: 'This is a Wayland session — global follow is not available',
       stWaylandDetail: 'You are on a Wayland desktop session, which by design does not tell apps what happens in other windows — that is a security model, not a bug, and there is no way around it. Switch to an X11 session to enable it. What still works: the mouse can still click and drag the cat; only the cat\'s eyes will not follow the outer cursor.',
