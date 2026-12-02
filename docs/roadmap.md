@@ -42,7 +42,7 @@
 | 功能 | 他们的做法 | 对我们的价值 | 成本 |
 |---|---|---|---|
 | **macOS 固定证书签名** | `scripts/macos-codesign.sh` + rcodesign 直接用 p12 签，requirement 固定成「证书叶子」 | ★★★★★ 消掉「每次升级都要重授权」这个最大的用户摩擦 | 低（已做，见 §5 A1） |
-| **全局快捷键** | **不用** `RegisterHotKey`，而是在已有的全局键盘流里判组合键（`input_hook.rs:427` `resolve_expression_hotkey`、`:440` `modifiers_match_expression_hotkey`），规格串走 `config.rs:114` 归一化 | ★★★★★ 补我们公开列的缺口 #1，零新增权限，Win/macOS 通吃 | 中（~150 行） |
+| **全局快捷键** | **不用** `RegisterHotKey`，而是在已有的全局键盘流里判组合键（`input_hook.rs:427` `resolve_expression_hotkey`、`:440` `modifiers_match_expression_hotkey`），规格串走 `config.rs:114` 归一化 | ★★★★★ 补我们公开列的缺口 #1，零新增权限，Win/macOS 通吃 | 中（已做，见 §5 A2） |
 | **Linux 全局键鼠** | 手写 FFI：`dlopen` + 十几个自己声明的 X11/XRecord 函数类型 + `XRecordRange` 结构体（`input_hook.rs:4516` `pub mod linux_hook`）；Wayland 退回读 `/dev/input/event*` | ★★★★ 补缺口 #2（Linux 现在没有全局跟随）。但 Wayland 那半截要用户 `usermod -aG input`，建议**只做 X11** | 高（~800 行） |
 | **静默自动更新** | `updater.rs`（1,484 行）手写：WinHTTP 下载 + 纯 Rust SHA-256 校验 + 读 GitHub Release 的 `digest` 字段 | ★★★ 我们每个版本都得教用户手动下载 | 低（用官方 `tauri-plugin-updater` 就够，~100 行） |
 | **AI 编程伴侣** | 往 `~/.claude/settings.json` 合并 `PreToolUse/PostToolUse/Stop/SessionEnd` 等 hook（`lib.rs:1492-1501`），命令是 `<exe> --hook --source Claude`；配一个 MCP server（`mcp.rs`，10 个工具）；猫据此敲键盘/思考冒泡/报错炸毛/完成摇尾巴；多会话用 `session` 字段区分（`agentCompanion.ts` 的 `AgentStatusKind` + `AgentActionKind`） | ★★★★★ **最值得做的一个新功能**：我们的用户本来就是程序员，而这只猫的表现可以完全用我们自己的风格做 | 中高（Rust ~400 + 前端 ~300） |
@@ -96,11 +96,21 @@
   - ✅ 已在真实 runner 上验证（workflow_dispatch run `46852868001`，四个 job 全绿）：
     签出来的 requirement 是 `identifier "com.workbuddy.littlething.cat" and certificate leaf = H"737b219b…"`
     （**没有 cdhash** → 权限会跨版本保留），dmg 挂载后里面那个 app 也复验通过
-- [ ] **A2 · 全局快捷键** —— 补缺口 #1。
+- [x] **A2 · 全局快捷键** —— 补缺口 #1。**代码已写完**（待提交 + CI 验证）。
+  新增 `src-tauri/src/hotkey.rs`：规则**只有一份**（解析、规范化、组合键判定都在这），
+  规格串写「Ctrl+Alt+S」，可改可禁用（留空）；默认值 `Ctrl+Alt+S` = 打开设置、
+  `Ctrl+Alt+H` = 显示/隐藏小猫。
   在 `src-tauri/src/input.rs` 已有的按键状态上加组合键判定
-  （Windows 用 `WH_KEYBOARD_LL` 的 vk + Ctrl/Alt 状态位，macOS 用 CGEvent 的 flags），
-  规格串沿用「Ctrl+Alt+S」这种写法，**不需要新权限**。
-  ⚠️ 上一版文档里写过这个快捷键，但代码里从来没接上 —— 这次要么真做，要么别写。
+  （Windows 用 `WH_KEYBOARD_LL` 的 vk + 自己跟踪的 Ctrl/Alt/Shift/Meta 状态，
+  macOS 用 CGEvent 事件自带的 flags），**不需要新权限**（Windows 完全不需要，
+  macOS 复用已经要过的「输入监控」）。
+  - 前端**不实现**任何解析规则 —— 设置页把用户写的原话发给后端
+    `settings_validate_hotkey` 问一句，拿到后端给的规范串再存。
+    两份规则迟早跑偏，跑偏的表现是「设置页说没问题、存进去却不认」。
+  - 键盘钩子/ tap 的「要不要装」现在也看快捷键：只设了快捷键、没开键盘浮窗时，
+    钩子照样装（不然快捷键永远是死的）。
+  - 设置窗口开着且有焦点时**不触发** —— 免得用户在那两个框里敲「Ctrl+Alt+S」时自己把自己弹一遍。
+  - 修饰键要**刚好**对上：规格写 `Ctrl+Alt+S`、用户又按了 Shift，就不触发。
 - [ ] **A3 · Linux 全局键鼠（只做 X11）** —— 补缺口 #2。
   手写 FFI 走 XRecord；Wayland 那半截先不做（要用户改用户组，代价大）。
 - [ ] **A4 · 静默自动更新** —— 用官方 `tauri-plugin-updater`，
@@ -136,6 +146,6 @@
 | 事项 | 状态 |
 |---|---|
 | A1 macOS 固定证书签名 | ✅ 全部完成（脚本 + CI + 证书 + secret），v1.0.8 起生效 |
-| A2 全局快捷键 | 未开始 |
+| A2 全局快捷键 | 代码已写完（待提交 + CI 三平台编译验证） |
 | B1 AI 编程伴侣 | 未开始（想法已定，优先做 Claude Code） |
 | 其它 | 见 §5 |

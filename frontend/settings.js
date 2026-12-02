@@ -46,6 +46,11 @@
       mouseJitter: '允许鼠标躁动',
       mouseJitterAmount: '躁动强度',
       behavior: '行为',
+      hotkeyOpenSettings: '快捷键：打开设置',
+      hotkeyTogglePet: '快捷键：显示 / 隐藏小猫',
+      hotkeyHint: '写法：Ctrl / Alt / Shift / Meta + 一个键，比如 Ctrl+Alt+S。留空 = 禁用。',
+      hotkeyBad: '这个写法认不出来',
+      hotkeyNeedsModifier: '得带修饰键（Ctrl / Alt / Shift / Meta），或者用 F1–F12',
       sleepMinutes: '入睡等待（分钟）',
       scale: '整体缩放（猫和桌子一起）',
       opacity: '不透明度',
@@ -72,6 +77,8 @@
       stNeedPermInput: 'macOS 需要「输入监控」授权',
       stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果键盘还是没反应，退出小叽再打开一次。',
       stNeedPermBtn: '打开系统设置',
+      stNeedPermHotkey: '快捷键需要授权',
+      stNeedPermHotkeyDetail: '全局快捷键要读你在别的软件里按的键，macOS 得给「输入监控」权限，小叽才认得出这个组合键。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果快捷键还是没反应，退出小叽再打开一次。',
       stUnsupported: '这个平台暂时不支持全局跟随',
       stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows 和 macOS。',
       stFailed: '全局跟随启动失败',
@@ -127,6 +134,11 @@
       mouseJitter: 'Allow mouse jitter',
       mouseJitterAmount: 'Jitter strength',
       behavior: 'Behavior',
+      hotkeyOpenSettings: 'Shortcut: open settings',
+      hotkeyTogglePet: 'Shortcut: show / hide the cat',
+      hotkeyHint: 'Format: Ctrl / Alt / Shift / Meta + one key, e.g. Ctrl+Alt+S. Leave empty to disable.',
+      hotkeyBad: 'This does not look like a shortcut',
+      hotkeyNeedsModifier: 'It needs a modifier (Ctrl / Alt / Shift / Meta), or use F1–F12',
       sleepMinutes: 'Sleep after (minutes)',
       scale: 'Overall scale (cat and desk together)',
       opacity: 'Opacity',
@@ -149,6 +161,8 @@
       stNeedPermInput: 'macOS needs "Input Monitoring" permission',
       stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the keyboard still does not respond, quit and reopen LittleThing once.',
       stNeedPermBtn: 'Open System Settings',
+      stNeedPermHotkey: 'The shortcut needs permission',
+      stNeedPermHotkeyDetail: 'Global shortcuts read the keys you press in other apps, so macOS needs the Input Monitoring permission before LittleThing can recognise the combination. Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the shortcut still does not respond, quit and reopen LittleThing once.',
       stUnsupported: 'Global follow is not available on this platform',
       stUnsupportedDetail: 'Global key and mouse follow currently supports Windows and macOS.',
       stFailed: 'Global follow failed to start',
@@ -198,6 +212,56 @@
     if (!code) return '';
     const key = ERROR_TEXT[code];
     return key ? t(key) : code;
+  }
+
+  // ---------- 全局快捷键 ----------
+  //
+  // ⚠️ 规则**只有一份**，在 Rust 那边的 `src-tauri/src/hotkey.rs`。
+  //    这里**不实现**任何解析规则，只把用户写的原话发过去问一句。
+  //
+  //    为什么不让前端自己判：
+  //    两份规则迟早会跑偏，跑偏的表现是「设置页说没问题，
+  //    存进去后端却判成坏的、把配置退回默认值」——
+  //    快捷键一点反应都没有，用户完全不知道发生了什么。
+  const HOTKEY_FIELDS = ['hotkeyOpenSettings', 'hotkeyTogglePet'];
+
+  // 问后端：这个写法认不认？认的话规范串长什么样。
+  // 返回 { ok, canonical, reason }，reason 只有 '' / 'bad' / 'needsModifier'。
+  async function askBackend(raw) {
+    const text = String(raw || '');
+    let res = null;
+    try {
+      res = api.validateHotkey ? await api.validateHotkey(text) : null;
+    } catch (err) {
+      res = null;
+    }
+    // 后端没回话（页面在浏览器里开着、或者桥坏了）——
+    // 那就别拦着用户了，存下去后端自己会兜底（sanitize.rs 的护栏）。
+    if (!res || typeof res.ok !== 'boolean') {
+      return { ok: true, canonical: text, reason: '' };
+    }
+    return { ok: !!res.ok, canonical: res.canonical || '', reason: res.reason || '' };
+  }
+
+  // 校验两个快捷键输入框。写坏了就当场标红 + 说清哪儿不对。
+  // 返回 null 表示没问题；否则返回出问题的那个输入框的 id。
+  async function checkHotkeyInputs() {
+    let badId = null;
+    for (const id of HOTKEY_FIELDS) {
+      const el = $(id);
+      if (!el) continue;
+      const r = await askBackend(el.value);
+      if (r.ok) {
+        el.classList.remove('bad');
+        el.title = t('hotkeyHint');
+        el.dataset.canonical = r.canonical;
+      } else {
+        el.classList.add('bad');
+        el.title = t(r.reason === 'needsModifier' ? 'hotkeyNeedsModifier' : 'hotkeyBad');
+        if (!badId) badId = id;
+      }
+    }
+    return badId;
   }
 
   // 皮肤列表来自 assets/skins.js 的 COATS —— 设置页不再维护第二份清单。
@@ -309,8 +373,12 @@
     if (!st) return null;
     const caps = st.capability || {};
 
+    // 快捷键也要读键盘事件 ——
+    // 所以「只设了快捷键、没开跟随」的用户也得能看到状态条。
+    const hotkeyOn = !!(cfg.hotkeyOpenSettings || cfg.hotkeyTogglePet);
+
     // 用户没开任何一项 → 无话可说。
-    if (!cfg.globalKeys && !cfg.globalMouse) return null;
+    if (!cfg.globalKeys && !cfg.globalMouse && !hotkeyOn) return null;
 
     // 平台层面就不支持（Linux 之类）
     if (caps.supported === false) {
@@ -332,8 +400,21 @@
     //    只开鼠标跟随的用户不需要「输入监控」授权 ——
     //    后端的 needsPermission 不看键盘开关，得在这里自己挡一下，
     //    不然会被催着去开一个用不上的权限。
-    if (caps.needsPermission && cfg.globalKeys) {
+    //
+    //    快捷键也算要读键盘（它判的就是组合键）。
+    if (caps.needsPermission && (cfg.globalKeys || hotkeyOn)) {
       const inputMonitor = caps.permission === 'inputMonitoring';
+      // 只设了快捷键的话，说清楚是**快捷键**要授权 ——
+      // 否则用户会去「键盘跟随」那一栏找开关，而那一栏根本没开。
+      const onlyHotkey = hotkeyOn && !cfg.globalKeys;
+      if (onlyHotkey) {
+        return {
+          level: 'warn',
+          title: t('stNeedPermHotkey'),
+          detail: t('stNeedPermHotkeyDetail'),
+          action: { label: t('stNeedPermBtn'), kind: 'open-permission' }
+        };
+      }
       return {
         level: 'warn',
         title: inputMonitor ? t('stNeedPermInput') : t('stNeedPerm'),
@@ -516,6 +597,23 @@
   $('mouseJitterAmount').value = Math.round((+cfg.mouseJitterAmount || 0) * 100);
   syncJitterRow();
 
+  // 全局快捷键。空 = 禁用。
+  //
+  // ⚠️ 存盘前不校验：配置里的值本来就是后端存下来的规范串，
+  //    不用再问一遍（省两次 IPC）。
+  HOTKEY_FIELDS.forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.value = cfg[id] || '';
+    el.title = t('hotkeyHint');
+    el.dataset.canonical = el.value;
+  });
+  // 用户改完（失焦）再验一次 —— 边打字边问后端太吵。
+  HOTKEY_FIELDS.forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => { checkHotkeyInputs(); });
+  });
+
   // ---------- 桌具配色（键帽 / 键托 / 鼠标身） ----------
   //
   // ⚠️ 为什么独立一条通道、而且**立即存盘**：
@@ -633,7 +731,20 @@
   //   2. 「收到几个键 / 几个鼠标事件」这类数字本身就在动。
   setInterval(renderInputStatus, 2000);
 
-  $('save').addEventListener('click', () => {
+  $('save').addEventListener('click', async () => {
+    // 全局快捷键：先问后端验一遍格式。
+    //
+    // ⚠️ 写坏了**不存**，当场标红。
+    //    存下去后端会把它退回默认值（sanitize.rs 的护栏），
+    //    用户看着「我明明填了 Ctrl+Alt+S，怎么没反应」，
+    //    还不如当场告诉他「这个写法认不出来」。
+    const hkBad = await checkHotkeyInputs();
+    if (hkBad) {
+      const el = $(hkBad);
+      if (el) el.focus();
+      return;
+    }
+
     const next = { ...cfg };
     // 界面风格：切的时候已经单独存过了，这里再带一遍保证一致
     // （比如用户切了风格又改了别的，保存时写的是最新值）。
@@ -649,6 +760,13 @@
     ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'floatNotes', 'debug']
       .forEach(id => { next[id] = $(id).checked; });
     ranges.forEach(id => { next[id] = Number($(id).value); });
+    // 全局快捷键：存**规范串**（"Ctrl+Alt+S"），
+    // 空串 = 禁用。后端认的就是这个格式。
+    // 规范串是后端给的（见上面的 askBackend），不是前端自己拼的。
+    HOTKEY_FIELDS.forEach(id => {
+      const el = $(id);
+      next[id] = el ? (el.dataset.canonical || '') : '';
+    });
     // 躁动强度：滑杆 0..100 → 配置 0..1。
     next.mouseJitterAmount = Math.max(0, Math.min(100, Number($('mouseJitterAmount').value) || 0)) / 100;
     api.saveConfig(next);

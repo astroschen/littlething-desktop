@@ -156,6 +156,30 @@ fn to_hex_color(value: Option<&Value>, fallback: &str) -> String {
     hex_color(value.and_then(|v| v.as_str()), fallback)
 }
 
+/// 快捷键字段的护栏。
+///
+/// 三种输入，三种结果：
+///   - 字段不存在 → 用默认值；
+///   - 空串 / `none` / `off` → 禁用（存成空串）；
+///   - 写得乱七八糟 → 退回默认值。
+///
+/// ⚠️ 为什么不「写坏了就禁用」：用户明明写的是 `Ctrl+Alt+S`，
+///    结果因为少写一个 `+` 就**什么都不触发** —— 他会以为功能坏了，
+///    而不是「我写错了」。退回默认值至少还有反应，
+///    而且设置页当场就会拦下来（那边问的就是这个函数用的同一套规则）。
+fn to_hotkey(value: Option<&Value>, fallback: &str) -> String {
+    match value.and_then(|v| v.as_str()) {
+        None => fallback.to_string(),
+        Some(raw) => match crate::hotkey::parse(raw) {
+            // 明确禁用。
+            Ok(None) => String::new(),
+            Ok(Some(h)) => crate::hotkey::canonical(&h),
+            // 写坏了 → 退回默认值。
+            Err(_) => fallback.to_string(),
+        },
+    }
+}
+
 /// 透明度：`0..1`（JS `clampOpacity`）。
 ///
 /// 兜底是 **1**（完全可见），不是 0 —— 透明度坏了最多是「不透明」，
@@ -229,6 +253,9 @@ pub fn sanitize_config(raw: &Value) -> Config {
         headphone_mode: to_bool(f("headphoneMode"), d.headphone_mode),
         float_notes: to_bool(f("floatNotes"), d.float_notes),
         debug: to_bool(f("debug"), d.debug),
+        // 两个全局快捷键。写坏了退回默认（护栏见 to_hotkey 的注释）。
+        hotkey_open_settings: to_hotkey(f("hotkeyOpenSettings"), &d.hotkey_open_settings),
+        hotkey_toggle_pet: to_hotkey(f("hotkeyTogglePet"), &d.hotkey_toggle_pet),
         position: normalize_position(f("position")),
         skin_ui: match f("skinUi").and_then(|v| v.as_str()) {
             Some("doodle") => "doodle".to_string(),

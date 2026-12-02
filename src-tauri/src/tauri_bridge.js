@@ -19,6 +19,21 @@
     return Promise.resolve();
   }
 
+  // 问后端要一个**结果**的调用：失败会把错误原样抛出去，
+  // 不像 invoke 那样 .catch(() => {}) 吞掉。
+  //
+  // ⚠️ 只给「返回值本身就是答案」的场景用（比如校验快捷键）。
+  //   那些「调完就算了、失败无所谓」的通道还是用 invoke。
+  function invokeForResult(cmd, args) {
+    if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+      return window.__TAURI__.core.invoke(cmd, args || {});
+    }
+    if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+      return window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+    }
+    return Promise.resolve(null);
+  }
+
   // 串行队列：给「一次改一个、但用户会连着改」的那类通道用。
   //
   // ⚠️ 为什么需要它：
@@ -128,6 +143,12 @@
   window.settingsAPI = {
     getConfig: () => cache.config || {},
     saveConfig: config => invoke('settings_save_config', { next: config }),
+    // 校验一个快捷键写法。
+    //
+    // ⚠️ 规则在 Rust 那边（src-tauri/src/hotkey.rs），
+    //    前端**不实现**任何解析 —— 两份规则迟早跑偏。
+    // 返回 { ok, canonical, reason }。
+    validateHotkey: raw => invokeForResult('settings_validate_hotkey', { raw: String(raw || '') }),
     setLanguage: language => invoke('settings_set_language', { language }),
     saveUiTheme: theme => invoke('settings_save_ui_theme', { theme }),
     // 桌具配色（键帽 / 键托 / 鼠标身）。

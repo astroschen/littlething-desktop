@@ -46,6 +46,12 @@
 }
 .settings-root[data-skin-ui="glass"] input[type="checkbox"] { accent-color: var(--ui-accent); }
 .settings-root[data-skin-ui="glass"] input[type="range"] { accent-color: var(--ui-accent); }
+.settings-root[data-skin-ui="glass"] input[type="text"] {
+  background: var(--ui-panel-hi);
+  border-color: var(--ui-stroke-2);
+  color: var(--ui-text);
+  box-shadow: 0 1px 0 0 var(--ui-stroke) inset;
+}
 .settings-root[data-skin-ui="glass"] input[type="color"] {
   border-color: var(--ui-stroke-2);
   background: var(--ui-panel-hi);
@@ -138,6 +144,15 @@
 }
 .settings-root[data-skin-ui="doodle"] input[type="checkbox"] { accent-color: var(--c-accent); }
 .settings-root[data-skin-ui="doodle"] input[type="range"] { accent-color: var(--c-accent); }
+.settings-root[data-skin-ui="doodle"] input[type="text"] {
+  background: #fff;
+  border: 2.5px solid var(--c-line);
+  border-radius: 10px 6px 10px 6px / 6px 10px 6px 10px;
+  color: var(--ui-text);
+  font-family: inherit;
+  font-weight: 700;
+  box-shadow: 2px 2px 0 rgba(43, 33, 24, .45);
+}
 .settings-root[data-skin-ui="doodle"] input[type="color"] {
   border: 2.5px solid var(--c-line);
   border-radius: 10px 6px 10px 6px / 6px 10px 6px 10px;

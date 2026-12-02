@@ -2,6 +2,7 @@
 
 mod audio;
 mod config;
+mod hotkey;
 mod input;
 mod sanitize;
 mod secret;
@@ -970,6 +971,19 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
         input::prompt_permission_if_needed(false, true);
     }
 
+    // 全局快捷键：改了**立刻**生效，不用重启 hook。
+    //
+    // ⚠️ 这里锁的是 input 的那把锁，但只是换个内容（微秒级），
+    //    不会跟输入线程抢 —— 输入线程读的是同一份 `Shared`，
+    //    那边只持锁读几个 bool。
+    {
+        let mut ctrl = lock(&state.input);
+        ctrl.set_hotkeys(hotkey::HotkeySet::from_config(
+            &cfg.hotkey_open_settings,
+            &cfg.hotkey_toggle_pet,
+        ));
+    }
+
     if hook_changed {
         // ⚠️ 同理：全局键盘也可能是**运行中**才被打开的。
         //    setup() 里那次 prompt 按的是启动时的配置 ——
@@ -1181,6 +1195,39 @@ fn settings_save_config(app: AppHandle, next: serde_json::Value) {
     apply_config(&app, next);
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.close();
+    }
+}
+
+/// 校验一个快捷键写法，返回规范串。
+///
+/// ⚠️ 为什么要有这个命令：
+///   快捷键的规则**只有一份**，就是 `src-tauri/src/hotkey.rs`。
+///   设置页**不要**自己再实现一遍 —— 两份规则迟早会跑偏，
+///   跑偏的表现是「设置页说没问题，存进去却不认」，最难查。
+///   所以设置页把用户写的原话发过来问一句，规则怎么定的这里说了算。
+///
+/// 返回 `{ ok: bool, canonical: string, reason: string }`：
+/// - ok = true  → canonical 是规范写法（禁用时是空串）
+/// - ok = false → reason 是 "bad"（认不出来）或 "needsModifier"（得带修饰键）
+#[tauri::command]
+fn settings_validate_hotkey(raw: String) -> serde_json::Value {
+    match hotkey::parse(&raw) {
+        Ok(None) => serde_json::json!({ "ok": true, "canonical": "", "reason": "" }),
+        Ok(Some(h)) => serde_json::json!({
+            "ok": true,
+            "canonical": hotkey::canonical(&h),
+            "reason": "",
+        }),
+        Err(hotkey::ParseError::Bad) => serde_json::json!({
+            "ok": false,
+            "canonical": "",
+            "reason": "bad",
+        }),
+        Err(hotkey::ParseError::NeedsModifier) => serde_json::json!({
+            "ok": false,
+            "canonical": "",
+            "reason": "needsModifier",
+        }),
     }
 }
 
@@ -1512,6 +1559,7 @@ fn main() {
             pet_renderer_log,
             settings_set_language,
             settings_save_config,
+            settings_validate_hotkey,
             settings_save_ui_theme,
             settings_save_desk,
             skin_editor_save_config,
@@ -1538,10 +1586,16 @@ fn main() {
             let want_mouse = cfg.global_mouse;
             let auto_launch = cfg.auto_launch;
             let lang = cfg.language.clone();
+            // 全局快捷键：用户可能早就改过，按配置里的来（不是写死的默认值）。
+            let hotkeys = hotkey::HotkeySet::from_config(
+                &cfg.hotkey_open_settings,
+                &cfg.hotkey_toggle_pet,
+            );
 
             {
                 let state = handle.state::<AppState>();
                 *lock(&state.config) = cfg;
+                lock(&state.input).set_hotkeys(hotkeys);
             }
 
             create_pet_window(&handle);

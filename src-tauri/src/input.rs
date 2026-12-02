@@ -4,6 +4,38 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::hotkey::{Action, HotkeySet, Modifiers, Shared};
+
+/// 触发一个快捷键动作。
+///
+/// ⚠️ **必须丢给一条短命线程去做**，不能在 hook / tap 回调里直接做：
+///   - Windows 的低级键盘钩子有超时（LowLevelHooksTimeout，默认 300ms），
+///     回调里干慢活会被系统直接摘掉钩子；
+///   - macOS 的 tap 同理，超时会被系统禁用（`kCGEventTapDisabledByTimeout`）；
+///   - 「打开设置窗口」要建 WebView2 —— 那玩意儿更慢。
+///
+/// 所以回调里只负责**判定**，动作交给别的线程。
+fn run_hotkey(app: &AppHandle, action: Action) {
+    // ⚠️ 设置窗口开着而且有焦点的时候**不触发**。
+    //
+    //    那两个快捷键框就在设置窗口里，用户很可能正在敲
+    //    「Ctrl+Alt+S」来试 —— 敲到最后一个字母就把设置窗口弹一遍、
+    //    或者把猫藏起来，看着像出 bug。
+    //
+    //    判定放在**匹配成功之后**：只有真按中了才问一次焦点，
+    //    不是每个按键都问。
+    if let Some(win) = app.get_webview_window("settings") {
+        if win.is_focused().unwrap_or(false) {
+            return;
+        }
+    }
+    let app = app.clone();
+    std::thread::spawn(move || match action {
+        Action::OpenSettings => crate::create_settings_window(&app),
+        Action::TogglePet => crate::toggle_pet(&app),
+    });
+}
+
 /// 后端收到的事件计数。
 ///
 /// 用来分辨两种完全不同的故障：
@@ -138,6 +170,13 @@ pub struct InputController {
     granted_at: Option<Instant>,
     /// 上次推给前端的状态。用来判断「影响提示的那部分」有没有变。
     last_status: Option<InputStatus>,
+    /// 当前生效的全局快捷键。
+    ///
+    /// ⚠️ 用 `Shared`（内部是 `Arc<Mutex<…>>`）而不是每次去读配置：
+    ///   输入线程判组合键时不能去锁 `AppState.config` ——
+    ///   那是主线程的锁，锁竞争会把输入线程卡住。
+    ///   用户改了快捷键时调 `set_hotkeys` 换内容即可，**不用重启 hook**。
+    hotkeys: Shared,
 }
 
 impl InputController {
@@ -158,7 +197,18 @@ impl InputController {
             stats_mouse: Arc::new(AtomicU64::new(0)),
             granted_at: None,
             last_status: None,
+            hotkeys: Shared::new(HotkeySet::from_config(
+                crate::hotkey::DEFAULT_OPEN_SETTINGS,
+                crate::hotkey::DEFAULT_TOGGLE_PET,
+            )),
         }
+    }
+
+    /// 换掉生效的全局快捷键（用户改了设置时调）。
+    ///
+    /// 不用重启 hook —— 输入线程每次判键都读的是这份共享状态。
+    pub fn set_hotkeys(&mut self, set: HotkeySet) {
+        self.hotkeys.replace(set);
     }
 
     /// 「输入监控」刚刚才拿到授权（运行中途翻的）。
@@ -271,6 +321,10 @@ impl InputController {
         {
             let listen_ok = macos::can_listen();
             let trusted = macos::is_trusted();
+            // ⚠️ 快捷键也要键盘事件 ——
+            //    只设了快捷键、没开键盘浮窗的用户，同样需要「输入监控」，
+            //    不然快捷键按出来什么也不会发生，还以为功能坏了。
+            let need_kb_events = self.want_keyboard || self.hotkeys.any_enabled();
             // ⚠️ 「输入监控」和「辅助功能」是**两件事**：
             //   输入监控 → 读全局键盘（监听 CGEventTap 的按键事件）
             //   辅助功能 → 读别的 app 的 UI（保密模式探测密码框）
@@ -280,7 +334,7 @@ impl InputController {
             //    这个字段会流到前端，英文界面下出现一段中文没法看。
             //    代号 → 文案的映射在 frontend/settings.js 的 i18n 表里。
             let mut codes: Vec<&str> = Vec::new();
-            if !listen_ok && self.want_keyboard {
+            if !listen_ok && need_kb_events {
                 if macos::listen_permission_kind() == "inputMonitoring" {
                     codes.push("needInputMonitoring");
                 } else {
@@ -311,7 +365,7 @@ impl InputController {
                 last_error: last_error.clone(),
                 degraded: keyboard_blocked
                     || silent_after_grant
-                    || (!listen_ok && self.want_keyboard),
+                    || (!listen_ok && need_kb_events),
                 want_keyboard: self.want_keyboard,
                 want_mouse: self.want_mouse,
                 stats,
@@ -322,7 +376,9 @@ impl InputController {
                     reason,
                     // ⚠️ 只在**真的要读键盘**的时候才要授权。
                     //    只开鼠标跟随的用户不该被催着去开「输入监控」。
-                    needs_permission: self.want_keyboard
+                    //
+                    //    「有快捷键」也算要读键盘 —— 快捷键按的就是键盘事件。
+                    needs_permission: need_kb_events
                         && (!listen_ok || !self.keyboard_blocked_reason.is_empty()),
                     display_server: String::new(),
                     permission,
@@ -440,6 +496,10 @@ impl InputController {
             //
             // 所以：照样建 tap（鼠标不需要任何授权），
             // 键盘有没有权限由 status() 如实上报，设置页会提示用户去开。
+            // 键盘钩子 / tap 要不要装：
+            //   - 「要显示键盘浮窗」→ 装
+            //   - 「有生效的快捷键」→ 也装（不然快捷键永远是死的）
+            let hotkey_kb = self.hotkeys.any_enabled();
             let tap = macos::start(
                 app,
                 flag,
@@ -447,6 +507,8 @@ impl InputController {
                 want_mouse,
                 self.stats_key.clone(),
                 self.stats_mouse.clone(),
+                self.hotkeys.clone(),
+                hotkey_kb,
             );
             match tap {
                 None => {
@@ -521,6 +583,9 @@ impl InputController {
         }
         #[cfg(target_os = "windows")]
         {
+            // Windows 上键盘钩子不需要任何授权，
+            // 所以「有快捷键」就装，不用管用户有没有给权限。
+            let hotkey_kb = self.hotkeys.any_enabled();
             let hook = win32::start(
                 app,
                 flag,
@@ -528,6 +593,8 @@ impl InputController {
                 want_mouse,
                 self.stats_key.clone(),
                 self.stats_mouse.clone(),
+                self.hotkeys.clone(),
+                hotkey_kb,
             );
             match hook {
                 None => {
@@ -538,7 +605,11 @@ impl InputController {
                 Some(h) => {
                     // ⚠️ SetWindowsHookEx 失败时线程照样起来了（它就闲在那儿），
                     //    不看返回值的话「没装上」这件事永远不会被知道。
-                    if (want_keyboard && !h.keyboard_ok) || (want_mouse && !h.mouse_ok) {
+                    //
+                    //    键盘钩子可能只是为了快捷键才装的 ——
+                    //    那时候 want_keyboard 是 false，但钩子也得装上，
+                    //    装不上同样要报。
+                    if ((want_keyboard || hotkey_kb) && !h.keyboard_ok) || (want_mouse && !h.mouse_ok) {
                         self.last_error = "hookInstallFailed".to_string();
                         crate::config::debug_log(&format!(
                             "win32: SetWindowsHookEx 失败（键盘 ok={} 鼠标 ok={}）",
@@ -928,6 +999,30 @@ mod macos {
         last_flags: u64,
         stats_key: Arc<AtomicU64>,
         stats_mouse: Arc<AtomicU64>,
+        /// 当前生效的全局快捷键（共享，用户改设置时主线程会换内容）。
+        hotkeys: Shared,
+    }
+
+    // CGEventFlags 里的修饰键位。
+    const FLAG_SHIFT: u64 = 0x0002_0000;
+    const FLAG_CONTROL: u64 = 0x0004_0000;
+    const FLAG_ALT: u64 = 0x0008_0000;
+    const FLAG_META: u64 = 0x0010_0000;
+
+    /// 事件自带的 flags → 我们的修饰键状态。
+    ///
+    /// ⚠️ 为什么不自己跟踪修饰键的按下/松开：
+    ///    焦点切走时那个 keyup 可能收不到，
+    ///    自己跟踪就会出现「Ctrl 卡在按下的状态」——
+    ///    之后按什么键都像多按了个 Ctrl。
+    ///    事件自带的 flags 永远是**当下**的真实状态。
+    fn modifiers_from_flags(flags: u64) -> Modifiers {
+        Modifiers {
+            shift: flags & FLAG_SHIFT != 0,
+            ctrl: flags & FLAG_CONTROL != 0,
+            alt: flags & FLAG_ALT != 0,
+            meta: flags & FLAG_META != 0,
+        }
     }
 
     extern "C" fn tap_callback(
@@ -957,11 +1052,35 @@ mod macos {
         }
 
         match event_type {
-            K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP if ctx.want_keyboard => {
+            // ⚠️ 这个分支**不再**用 `if ctx.want_keyboard` 挡着 ——
+            //    快捷键跟「要不要显示键盘浮窗」是两回事：
+            //    用户只想用快捷键的时候，浮窗可以不显示，
+            //    但快捷键得照样能按出来。
+            //
+            //    显示事件（pet:global-key）还是照旧只在 want_keyboard 时发。
+            K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP => {
                 let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_KEY_CODE) } as u16;
                 if let Some(code) = mac_keycode_to_code(keycode) {
                     let is_down = event_type == K_CG_EVENT_KEY_DOWN;
                     let now = Instant::now();
+
+                    // 全局快捷键：判一次组合键。
+                    //
+                    // ⚠️ 修饰键状态取**事件自带的 flags**，不自己跟踪。
+                    //    keyup 在焦点切走时可能收不到，自己跟踪会留下
+                    //    「Ctrl 卡在按下」的状态，之后按什么键都像多按了 Ctrl。
+                    if let Some(action) = ctx.hotkeys.match_key(
+                        code,
+                        modifiers_from_flags(unsafe { CGEventGetFlags(event) }),
+                        is_down,
+                    ) {
+                        run_hotkey(&ctx.app, action);
+                    }
+
+                    if !ctx.want_keyboard {
+                        return event;
+                    }
+
                     if is_down {
                         let skip = ctx
                             .pressed
@@ -986,10 +1105,10 @@ mod macos {
                 let prev = ctx.last_flags;
                 ctx.last_flags = flags;
                 let checks: &[(u64, &'static str)] = &[
-                    (0x0002_0000, "ShiftLeft"),
-                    (0x0004_0000, "ControlLeft"),
-                    (0x0008_0000, "AltLeft"),
-                    (0x0010_0000, "MetaLeft"),
+                    (FLAG_SHIFT, "ShiftLeft"),
+                    (FLAG_CONTROL, "ControlLeft"),
+                    (FLAG_ALT, "AltLeft"),
+                    (FLAG_META, "MetaLeft"),
                 ];
                 for &(mask, code) in checks {
                     let was = (prev & mask) != 0;
@@ -1074,11 +1193,25 @@ mod macos {
         want_mouse: bool,
         stats_key: Arc<AtomicU64>,
         stats_mouse: Arc<AtomicU64>,
+        hotkeys: Shared,
+        hotkey_kb: bool,
     ) -> Option<TapStart> {
         let (tx, rx) = mpsc::channel::<TapStart>();
         std::thread::spawn(move || unsafe {
             let mut kb_mask: u64 = 0;
-            if want_keyboard {
+            // ⚠️ 快捷键也要键盘事件，但**只在已经拿到「输入监控」的时候**才加进去。
+            //
+            // 为什么不能无条件加：
+            //    CGEventTapCreate 的 mask 里只要有按键位，而用户又没给
+            //    「输入监控」，它就**整条 tap 都返回 NULL** —— 鼠标也跟着一起死
+            //    （v1.0.6 的回归就是这么来的：键盘一哑，鼠标也不动了）。
+            //
+            //    所以没授权时老老实实只装鼠标：快捷键那边会在设置页
+            //    如实告诉用户「需要授权」，而不是偷偷把鼠标也搭进去。
+            let hotkey_kb = hotkey_kb && can_listen();
+            // 我们**需要**键盘事件：要么浮窗要显示，要么快捷键要判组合键。
+            let need_kb = want_keyboard || hotkey_kb;
+            if need_kb {
                 kb_mask |= (1 << K_CG_EVENT_KEY_DOWN)
                     | (1 << K_CG_EVENT_KEY_UP)
                     | (1 << K_CG_EVENT_FLAGS_CHANGED);
@@ -1116,6 +1249,7 @@ mod macos {
                 last_flags: 0,
                 stats_key,
                 stats_mouse,
+                hotkeys,
             }));
 
             // tap 放在 **session** 层（kCGSessionEventTap）。
@@ -1145,7 +1279,7 @@ mod macos {
             //
             // ⚠️ 老代码退的是「只装鼠标」，等于把键盘直接扔了：
             //    v1.0.6 的键盘全程没响、鼠标也跟着死，就是这么来的。
-            if tap.is_null() && want_keyboard && want_mouse {
+            if tap.is_null() && need_kb && want_mouse {
                 tap = CGEventTapCreate(
                     K_CG_SESSION_EVENT_TAP,
                     K_CG_HEAD_INSERT_EVENT_TAP,
@@ -1161,7 +1295,7 @@ mod macos {
                 }
             }
             // 连「只要键盘」都不行 → 退到只装鼠标，并且**如实上报**键盘被挡。
-            if tap.is_null() && want_keyboard {
+            if tap.is_null() && need_kb {
                 tap = CGEventTapCreate(
                     K_CG_SESSION_EVENT_TAP,
                     K_CG_HEAD_INSERT_EVENT_TAP,
@@ -1191,7 +1325,7 @@ mod macos {
                 (*ctx).stop_flag.store(true, Ordering::Relaxed);
                 let _ = tx.send(TapStart {
                     run_loop: 0,
-                    keyboard_blocked: want_keyboard,
+                    keyboard_blocked: need_kb,
                     mouse_blocked: want_mouse,
                 });
                 let _ = Box::from_raw(ctx);
@@ -1276,6 +1410,19 @@ mod win32 {
         pressed: HashMap<&'static str, Instant>,
         stats_key: Arc<AtomicU64>,
         stats_mouse: Arc<AtomicU64>,
+        /// 当前生效的全局快捷键（共享，用户改设置时主线程会换内容）。
+        hotkeys: Shared,
+        /// 当前按着的修饰键。
+        ///
+        /// ⚠️ Windows 的键盘事件里没有「现在按着哪些修饰键」这种现成信息，
+        ///    得自己跟踪。`WH_KEYBOARD_LL` 是系统级的，keydown / keyup
+        ///    都收得到，不会像窗口焦点那样丢事件。
+        mods: Modifiers,
+        /// 要不要把按键发给前端（键盘浮窗）。
+        ///
+        /// 快捷键判定**不看**这个 —— 钩子只是为了快捷键装着的时候，
+        /// 也不该把每个按键都往网页里发（那是白白的开销）。
+        want_keyboard: bool,
     }
 
     thread_local! {
@@ -1308,6 +1455,21 @@ mod win32 {
                     HOOK_STATE.with(|cell| {
                         if let Some(st) = cell.borrow_mut().as_mut() {
                             let now = Instant::now();
+
+                            // 全局快捷键：先把修饰键状态更新一下，再判组合键。
+                            let mut mods = st.mods;
+                            mods.apply(key_code, is_down);
+                            st.mods = mods;
+                            if let Some(action) = st.hotkeys.match_key(key_code, mods, is_down) {
+                                run_hotkey(&st.app, action);
+                            }
+
+                            // 键盘浮窗没开的话，后面那些发给前端的事件就别发了 ——
+                            // 钩子只是因为「有快捷键」才装着的。
+                            if !st.want_keyboard {
+                                return;
+                            }
+
                             if is_down {
                                 let skip = st
                                     .pressed
@@ -1432,6 +1594,8 @@ mod win32 {
         want_mouse: bool,
         stats_key: Arc<AtomicU64>,
         stats_mouse: Arc<AtomicU64>,
+        hotkeys: Shared,
+        hotkey_kb: bool,
     ) -> Option<HookStart> {
         let (tx, rx) = mpsc::channel::<HookStart>();
         std::thread::spawn(move || unsafe {
@@ -1443,9 +1607,19 @@ mod win32 {
                     pressed: HashMap::new(),
                     stats_key,
                     stats_mouse,
+                    hotkeys,
+                    mods: Modifiers::default(),
+                    want_keyboard,
                 });
             });
-            let h_kb = if want_keyboard {
+            // ⚠️ 键盘钩子在**有快捷键**的时候也要装 ——
+            //    用户只想用快捷键、不想看键盘浮窗时，
+            //    钩子不装的话快捷键永远是死的。
+            //
+            //    Windows 这边不需要任何授权，装一个低级键盘钩子的代价
+            //    也就一点点（回调里啥也不干，就等着匹配组合键）。
+            let want_kb_hook = want_keyboard || hotkey_kb;
+            let h_kb = if want_kb_hook {
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), None, 0).ok()
             } else {
                 None
@@ -1457,7 +1631,7 @@ mod win32 {
             };
             let _ = tx.send(HookStart {
                 thread_id: tid,
-                keyboard_ok: !want_keyboard || h_kb.is_some(),
+                keyboard_ok: !want_kb_hook || h_kb.is_some(),
                 mouse_ok: !want_mouse || h_ms.is_some(),
             });
             let mut msg = MSG::default();

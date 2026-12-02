@@ -41,6 +41,14 @@ pub struct Config {
     /// 音符照飘不误 —— 没插耳机时就是「一只没戴耳机、在听歌的猫」。
     pub float_notes: bool,
     pub debug: bool,
+    /// 全局快捷键：打开设置窗口。空串 = 禁用。
+    ///
+    /// ⚠️ 存的是「规格串」（`Ctrl+Alt+S`），不是拆成四个字段 ——
+    ///    拆开存的话，用户改一个键就要改四个字段，
+    ///    而且「只按了其中两个」这种半截状态没法表达。
+    pub hotkey_open_settings: String,
+    /// 全局快捷键：显示 / 隐藏小猫。空串 = 禁用。
+    pub hotkey_toggle_pet: String,
     pub position: Option<Position>,
     pub skin_ui: String,
     // 桌具配色：键帽、键托、鼠标身。
@@ -77,6 +85,8 @@ impl Default for Config {
             headphone_mode: true,
             float_notes: true,
             debug: false,
+            hotkey_open_settings: crate::hotkey::DEFAULT_OPEN_SETTINGS.to_string(),
+            hotkey_toggle_pet: crate::hotkey::DEFAULT_TOGGLE_PET.to_string(),
             position: None,
             skin_ui: "glass".to_string(),
             desk_cap: "#fbfbf3".to_string(),

@@ -61,6 +61,15 @@ select { font: inherit; padding: 5px 8px; border: 1.5px solid; border-radius: 8p
 input[type="range"] { width: 150px; flex: none; }
 .val { font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
 
+/* 快捷键输入框。
+   宽一点 —— 用户得能看清自己写的是什么（"Ctrl+Alt+S" 一共 10 个字符）。 */
+input[type="text"] {
+  font: inherit; padding: 5px 8px; border: 1.5px solid; border-radius: 8px;
+  width: 148px; flex: none; text-align: center;
+}
+/* 写坏了的快捷键：当场标红（判定在 settings.js 里，跟 Rust 那套一致）。 */
+input[type="text"].bad { border-color: #d33; }
+
 /* ---------- 桌具取色器 ----------
    原生 <input type="color">。Chromium 在 Windows 上画成一个小方块，
    点开是系统自带的取色面板 —— 不用自己再造一个控件。

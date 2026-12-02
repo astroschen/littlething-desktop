@@ -150,6 +150,17 @@
 
   <div class="group">
     <h2 data-i18n="behavior">行为</h2>
+    <!-- 全局快捷键。
+         ⚠️ 只有「全局键盘跟随」开着时才有用 —— 快捷键是靠那条键盘流判的
+           （macOS 上要「输入监控」，Windows 上不用额外权限）。
+         ⚠️ 格式跟 Rust 那套一致：Ctrl / Alt / Shift / Meta + 一个键，
+           留空 = 禁用。判定在 settings.js 里做一遍，写坏了当场标红。 -->
+    <label class="row"><span data-i18n="hotkeyOpenSettings">快捷键：打开设置</span>
+      <input id="hotkeyOpenSettings" type="text" placeholder="Ctrl+Alt+S" spellcheck="false" autocomplete="off">
+    </label>
+    <label class="row"><span data-i18n="hotkeyTogglePet">快捷键：显示 / 隐藏小猫</span>
+      <input id="hotkeyTogglePet" type="text" placeholder="Ctrl+Alt+H" spellcheck="false" autocomplete="off">
+    </label>
     <label class="row"><span data-i18n="sleepMinutes">入睡等待（分钟）</span>
       <input id="sleepMinutes" type="range" min="1" max="10" step="0.5"><span class="val" id="sleepMinutesVal"></span>
     </label>
