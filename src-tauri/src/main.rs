@@ -3,6 +3,7 @@
 mod audio;
 mod config;
 mod input;
+mod sanitize;
 mod secret;
 
 use config::{
@@ -493,8 +494,7 @@ fn restore_focus_blocking(app: &AppHandle, raw: isize) {
         //    Windows 的前台锁规定「拥有前台窗口的进程才能抢前台」，
         //    菜单刚藏起来的时候前台很可能已经易主了。
         if window_process_id(raw) == Some(std::process::id()) {
-            // 自家窗口：桌宠**不还**焦点 —— 桌宠抢焦点会让用户在密码框里没法打字
-            // （跟 Electron 的 `prev !== petWindow` 一个态度）；
+            // 自家窗口：桌宠**不还**焦点 —— 桌宠抢焦点会让用户在密码框里没法打字；
             // 别的自家窗口（设置页 / 皮肤编辑器…）用 Tauri 的 `set_focus()` 还，
             // 比裸调 SetForegroundWindow 稳。
             if let Some(label) = own_window_label(app, raw) {
@@ -509,8 +509,7 @@ fn restore_focus_blocking(app: &AppHandle, raw: isize) {
         }
 
         // 别的进程的窗口（用户的编辑器、终端……）。
-        // SetForegroundWindow 有前台锁限制，失败就静默忽略 ——
-        // 跟 Electron 的 `try { prev.focus() } catch (_) {}` 一个态度。
+        // SetForegroundWindow 有前台锁限制，失败就静默忽略 —— 抢不到焦点不是错误。
         unsafe {
             let _ = SetForegroundWindow(hwnd);
         }
@@ -940,21 +939,16 @@ fn apply_login_item(enabled: bool) {
 
 fn apply_config(app: &AppHandle, next: serde_json::Value) {
     let state = app.state::<AppState>();
-    let (cfg, hook_changed, want_keys, want_mouse, secret_enabled) = {
+    let (cfg, hook_changed, want_keys, want_mouse, secret_enabled, keys_enabled) = {
         let mut cfg = lock(&state.config);
         let was_keys = cfg.global_keys;
         let was_mouse = cfg.global_mouse;
         let was_secret = cfg.secret_mode;
 
-        let mut merged = serde_json::to_value(&*cfg).unwrap_or_default();
-        if let (Some(base), Some(patch)) = (merged.as_object_mut(), next.as_object()) {
-            for (k, v) in patch {
-                base.insert(k.clone(), v.clone());
-            }
-        }
-        if let Ok(updated) = serde_json::from_value::<Config>(merged) {
-            *cfg = updated;
-        }
+        // ⚠️ 合并之后**再**过一遍护栏：补丁里的坏字段只坏它自己，
+        //    不会把没改的字段一起带走（旧实现是 `from_value::<Config>`，
+        //    一个字段类型不对 → 整个补丁被丢掉，设置页表现为「改了没反应」）。
+        *cfg = sanitize::merge_config(&cfg, &next);
         save_config(app, &cfg);
         let changed = was_keys != cfg.global_keys || was_mouse != cfg.global_mouse;
         (
@@ -963,6 +957,7 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
             cfg.global_keys,
             cfg.global_mouse,
             !was_secret && cfg.secret_mode,
+            !was_keys && cfg.global_keys,
         )
     };
 
@@ -976,6 +971,14 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
     }
 
     if hook_changed {
+        // ⚠️ 同理：全局键盘也可能是**运行中**才被打开的。
+        //    setup() 里那次 prompt 按的是启动时的配置 ——
+        //    用户当时没开这个开关，「输入监控」的授权框就一次都没弹过，
+        //    于是键盘静悄悄地聋着，用户只会觉得「这功能坏了」。
+        //    这里补弹一次（已经授权过的话什么也不会发生）。
+        if keys_enabled {
+            input::prompt_permission_if_needed(true, false);
+        }
         let mut ctrl = lock(&state.input);
         ctrl.start(app.clone(), want_keys, want_mouse);
     }
@@ -1207,9 +1210,9 @@ fn settings_save_ui_theme(app: AppHandle, theme: String) {
 //   桌宠就开在旁边，拖色板时它实时变色，拖完就是最终结果。
 #[tauri::command]
 fn settings_save_desk(app: AppHandle, next: serde_json::Value) {
-    let cap = hex_color(next.get("cap").and_then(|v| v.as_str()), "#fbfbf3");
-    let tray = hex_color(next.get("tray").and_then(|v| v.as_str()), "#22231f");
-    let mouse = hex_color(next.get("mouse").and_then(|v| v.as_str()), "#fbfbf3");
+    let cap = sanitize::hex_color(next.get("cap").and_then(|v| v.as_str()), "#fbfbf3");
+    let tray = sanitize::hex_color(next.get("tray").and_then(|v| v.as_str()), "#22231f");
+    let mouse = sanitize::hex_color(next.get("mouse").and_then(|v| v.as_str()), "#fbfbf3");
     apply_config(
         &app,
         serde_json::json!({ "deskCap": cap, "deskTray": tray, "deskMouse": mouse }),
@@ -1218,22 +1221,8 @@ fn settings_save_desk(app: AppHandle, next: serde_json::Value) {
 
 // 颜色只认 #rgb / #rrggbb —— 别的（"red"、空、手改配置写坏的）一律退回默认值。
 // 一个坏颜色会让前端的 THREE.Color.set() 抛异常，把整只猫带走。
-fn hex_color(value: Option<&str>, fallback: &str) -> String {
-    let s = match value {
-        Some(v) => v.trim().to_ascii_lowercase(),
-        None => return fallback.to_string(),
-    };
-    if !s.starts_with('#') {
-        return fallback.to_string();
-    }
-    let body = &s[1..];
-    let ok = (body.len() == 6 || body.len() == 3) && body.chars().all(|c| c.is_ascii_hexdigit());
-    if ok {
-        s
-    } else {
-        fallback.to_string()
-    }
-}
+//
+// ⚠️ 实现在 `sanitize::hex_color`（跟配置护栏共用一份，别在这里再抄一遍）。
 
 #[tauri::command]
 fn skin_editor_save_config(app: AppHandle, next: serde_json::Value) {
@@ -1257,8 +1246,16 @@ fn settings_reset_position(app: AppHandle) {
 }
 
 #[tauri::command]
-fn input_open_permission_settings() {
-    open_permission_settings();
+fn input_open_permission_settings(app: AppHandle) {
+    // 打开哪个面板由**当前配置**决定：
+    // 开了全局键盘 → 「输入监控」；开了保密模式 → 「辅助功能」。
+    // 不用让前端再传一遍 —— 后端本来就知道用户要什么。
+    let state = app.state::<AppState>();
+    let (want_keys, want_secret) = {
+        let cfg = lock(&state.config);
+        (cfg.global_keys, cfg.secret_mode)
+    };
+    open_permission_settings(want_keys, want_secret);
 }
 
 #[tauri::command]
@@ -1420,7 +1417,7 @@ fn tick_count_ms() -> u64 {
 
 /// 睡眠/唤醒后的恢复动作。
 ///
-/// 对应 Electron 版的 `handleWakeUp()`：
+/// 做三件事：
 ///   · 关掉可能已经僵住的菜单窗口（睡眠期间渲染进程可能卡住）
 ///   · 重建托盘图标（睡眠期间 Explorer 可能重启过，图标注册失效了）
 ///   · 重新算一次鼠标穿透裁决（睡眠时光标位置可能变了）
@@ -1597,13 +1594,26 @@ fn main() {
                     update_ignore_with_geometry(&app_cursor, geom);
                     let st = app_cursor.state::<AppState>();
                     let global_mouse = lock(&st.config).global_mouse;
-                    if global_mouse && !lock(&st.input).is_running() {
+                    // ⚠️ macOS 上**永远**轮询光标位置 ——
+                    //    位置用 CGEventGetLocation 拿，不需要任何授权；
+                    //    而 tap 的鼠标事件要「辅助功能」，没给就一条都不送。
+                    //    老代码把轮询写成「钩子没跑起来才跑」，去掉建 tap 的门槛后
+                    //    tap 一定能建 → 轮询被关 → 鼠标跟随整个死掉（v1.0.6 的回归）。
+                    //    平台差异见 InputController::cursor_polling_needed 的注释。
+                    let need_poll = {
+                        let ctrl = lock(&st.input);
+                        ctrl.cursor_polling_needed()
+                    };
+                    if global_mouse && need_poll {
                         if let Some((cx, cy)) = get_cursor_pos() {
                             let moved = last_cursor
                                 .map(|(lx, ly)| (cx - lx).abs() >= 0.5 || (cy - ly).abs() >= 0.5)
                                 .unwrap_or(true);
                             if moved {
                                 last_cursor = Some((cx, cy));
+                                // 计数也得在这儿补一份 ——
+                                // macOS 上光标位置不是 tap 发出来的。
+                                lock(&st.input).note_mouse_move();
                                 input::emit_mouse_move(&app_cursor, cx, cy);
                             }
                         }
@@ -1640,6 +1650,14 @@ fn main() {
                         // 用户**刚刚**在「系统设置」里给了授权。
                         let granted_now = perm_ok && last_perm_ok == Some(false);
                         last_perm_ok = Some(perm_ok);
+                        if granted_now {
+                            // 记下「授权是这次运行中途才拿到的」——
+                            // macOS 上这种授权光重建 tap 不一定够，
+                            // 可能还得退出并重开一次小叽才放行。
+                            // 有了这个时间戳，状态里才能给出**准确**的提示，
+                            // 不会去打扰那些「启动之前就授过权」的用户。
+                            ctrl.note_permission_granted();
+                        }
                         if want_keys || want_mouse {
                             if granted_now {
                                 // ⚠️ 必须重建一次 hook。

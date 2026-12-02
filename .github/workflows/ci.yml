@@ -1,0 +1,91 @@
+name: CI
+
+# 每次 push / PR 都跑一遍基本检查。
+#
+# 只做两件事：
+#   1. cargo test —— 配置护栏的单元测试（src-tauri/src/sanitize.rs）
+#   2. cargo check —— 三个平台能不能编过
+#
+# 为什么只在 Linux 上跑测试：
+#   护栏是纯逻辑（不碰系统 API），在哪跑都一样；
+#   而 cargo test 要把整个 app 链起来，三个平台各编一遍要十几分钟，
+#   不值当。真正的三平台**打包**由 release.yml 在打 tag 时做。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install the Linux prerequisites
+        run: |
+          sudo apt-get update
+          # 跟 release.yml 里那个 job 一样：webkit2gtk 4.1 是 Tauri v2 需要的
+          # （4.0 那套在 Ubuntu 24.04 上已经被删了），appindicator 同理。
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+          sudo apt-get install -y --no-install-recommends \
+            libayatana-appindicator3-dev || sudo apt-get install -y --no-install-recommends libappindicator3-dev
+          sudo apt-get install -y --no-install-recommends \
+            librsvg2-dev patchelf xdg-utils build-essential curl wget file libxdo-dev libssl-dev
+
+      - name: Prepare the target directory
+        shell: bash
+        run: |
+          # ⚠️ tauri-build 会去读一个 cargo 自己不建的目录。
+          #   干净 checkout 上第一次构建会报「系统找不到指定的路径 (os error 3)」，
+          #   先把它建出来 —— 本地的 build-*.bat 里也有同样的兜底。
+          mkdir -p src-tauri/target/debug/build/build
+
+      - name: Run the unit tests
+        working-directory: src-tauri
+        run: cargo test
+
+  check:
+    name: Check ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up the MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Prepare the target directory
+        shell: bash
+        run: mkdir -p src-tauri/target/debug/build/build
+
+      - name: Check
+        working-directory: src-tauri
+        run: cargo check

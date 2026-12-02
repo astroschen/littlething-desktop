@@ -1,1 +1,561 @@
-.sk-editor{transition:color .18s ease,background-color .18s ease}.sk-editor[data-skin-ui=doodle],.sk-editor[data-skin-ui=glass]{transition:color .18s ease,background-color .18s ease}.sk-editor[data-skin-ui=glass]{color:var(--b-text);isolation:isolate}.sk-editor[data-skin-ui=glass] .sk-stage{border:1px solid var(--b-stroke);background:rgba(255,255,255,.3);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);box-shadow:0 1px 0 0 var(--b-stroke) inset,0 12px 32px rgba(0,0,0,.1),0 2px 8px rgba(0,0,0,.05);border-radius:var(--b-radius-lg)}@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.sk-editor[data-skin-ui=glass] .sk-stage{background:rgba(255,255,255,.92)}}.sk-editor[data-skin-ui=glass] .sk-stagehint{color:var(--b-text-2)}.sk-editor[data-skin-ui=glass] .sk-panel{background:var(--b-glass);border:1px solid var(--b-stroke);backdrop-filter:blur(18px) saturate(165%);-webkit-backdrop-filter:blur(18px) saturate(165%);box-shadow:0 1px 0 0 var(--b-stroke) inset,0 4px 14px rgba(0,0,0,.07);border-radius:var(--b-radius)}@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.sk-editor[data-skin-ui=glass] .sk-panel{background:rgba(255,255,255,.92)}}.sk-editor[data-skin-ui=glass] .sk-h{color:var(--b-text-2)}.sk-editor[data-skin-ui=glass] .sk-bar{padding-bottom:12px}.sk-editor[data-skin-ui=glass] .sk-brandmark{font-size:16px;color:var(--b-accent)}.sk-editor[data-skin-ui=glass] .sk-name{border:1px solid var(--b-stroke-2);background:var(--b-glass);backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);box-shadow:0 1px 0 0 var(--b-stroke) inset;font-weight:500;letter-spacing:.01em}.sk-editor[data-skin-ui=glass] .sk-name::placeholder{color:var(--b-text-3)}.sk-editor[data-skin-ui=glass] .sk-name:focus{outline:0;background:var(--b-glass-hi);box-shadow:0 0 0 3px var(--b-accent-soft),0 1px 0 0 var(--b-stroke) inset}.sk-editor[data-skin-ui=glass] .sk-dirty{color:#b25000;background:rgba(255,159,10,.16);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}.sk-editor[data-skin-ui=glass] .sk-btn{background:var(--b-glass);color:var(--b-text);border:1px solid var(--b-stroke);backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);box-shadow:0 1px 0 0 var(--b-stroke) inset,0 2px 6px rgba(0,0,0,.06)}.sk-editor[data-skin-ui=glass] .sk-btn:hover{background:var(--b-glass-hi)}.sk-editor[data-skin-ui=glass] .sk-btn.primary{background:var(--b-accent);color:#fff;border-color:transparent;box-shadow:0 1px 0 0 rgba(255,255,255,.35) inset,0 4px 12px rgba(0,113,227,.28)}.sk-editor[data-skin-ui=glass] .sk-btn.primary:hover{background:#0077ed}.sk-editor[data-skin-ui=glass] .sk-btn.danger{color:var(--b-danger)}.sk-editor[data-skin-ui=glass] .sk-btn.danger:hover{background:rgba(255,59,48,.1)}.sk-editor[data-skin-ui=glass] .sk-btn.danger.armed{background:var(--b-danger);color:#fff;border-color:transparent}.sk-editor[data-skin-ui=glass] .sk-mini{background:var(--b-glass);color:var(--b-text-2);border:1px solid var(--b-stroke);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}.sk-editor[data-skin-ui=glass] .sk-mini:hover{background:var(--b-glass-hi);color:var(--b-text)}.sk-editor[data-skin-ui=glass] .sk-mini.sk-ghost{background:0 0;border-color:transparent}.sk-editor[data-skin-ui=glass] .sk-mini.sk-ghost:hover{background:rgba(255,255,255,.55)}.sk-editor[data-skin-ui=glass] .sk-colorrow:hover{background:rgba(255,255,255,.5)}.sk-editor[data-skin-ui=glass] .sk-swatch{box-shadow:0 0 0 1px var(--b-stroke-2),0 1px 3px rgba(0,0,0,.1)}.sk-editor[data-skin-ui=glass] .sk-res{background:var(--b-glass);border:1px solid var(--b-stroke-2);color:var(--b-text)}.sk-editor[data-skin-ui=glass] .sk-shapeghead{color:var(--b-text);padding-top:4px;padding-bottom:4px}.sk-editor[data-skin-ui=glass] .sk-shapeghead:hover{background:rgba(255,255,255,.45)}.sk-editor[data-skin-ui=glass] .sk-shapecol{gap:4px}.sk-editor[data-skin-ui=glass] .sk-shapegroup{background:var(--b-glass);border:1px solid var(--b-stroke);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 1px 0 0 var(--b-stroke) inset}.sk-editor[data-skin-ui=glass] .sk-shapegroup+.sk-shapegroup{margin-top:7px}.sk-editor[data-skin-ui=glass] .sk-shapeLabel,.sk-editor[data-skin-ui=glass] .sk-val{color:var(--b-text-2)}.sk-editor[data-skin-ui=glass] .sk-shapeRange{accent-color:var(--b-accent)}.sk-editor[data-skin-ui=glass] .sk-shapeRange::-webkit-slider-runnable-track,.sk-editor[data-skin-ui=glass] .sk-size::-webkit-slider-runnable-track{height:5px;background:rgba(28,28,30,.13);border-radius:999px}.sk-editor[data-skin-ui=glass] .sk-shapeRange::-webkit-slider-thumb,.sk-editor[data-skin-ui=glass] .sk-size::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:15px;height:15px;margin-top:-5px;border-radius:50%;background:#fff;border:.5px solid rgba(0,0,0,.18);box-shadow:0 1px 4px rgba(0,0,0,.18),0 0 0 4px rgba(0,113,227,0);cursor:pointer;transition:box-shadow .12s}.sk-editor[data-skin-ui=glass] .sk-shapeRange:active::-webkit-slider-thumb,.sk-editor[data-skin-ui=glass] .sk-size:active::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.18),0 0 0 4px var(--b-accent-soft)}.sk-editor[data-skin-ui=glass] .sk-slot{color:var(--b-text-2)}.sk-editor[data-skin-ui=glass] .sk-slot:hover{background:rgba(255,255,255,.45)}.sk-editor[data-skin-ui=glass] .sk-slot[aria-pressed=true]{background:var(--b-glass-hi);color:var(--b-text);box-shadow:0 0 0 1.5px var(--b-accent),0 2px 8px rgba(0,113,227,.16)}.sk-editor[data-skin-ui=glass] .sk-slothumb{box-shadow:0 0 0 1px var(--b-stroke-2);border-radius:9px}.sk-editor[data-skin-ui=glass] .sk-canvaswrap{border:1px solid var(--b-stroke);border-radius:var(--b-radius);background:rgba(255,255,255,.35);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 1px 0 0 var(--b-stroke) inset}.sk-editor[data-skin-ui=glass] .sk-tool{color:var(--b-text);background:var(--b-glass);border:1px solid var(--b-stroke);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}.sk-editor[data-skin-ui=glass] .sk-tool:hover{background:var(--b-glass-hi)}.sk-editor[data-skin-ui=glass] .sk-tool[aria-pressed=true]{background:var(--b-accent);color:#fff;border-color:transparent;box-shadow:0 2px 8px rgba(0,113,227,.26)}.sk-editor[data-skin-ui=glass] .sk-size{accent-color:var(--b-accent)}.sk-editor[data-skin-ui=glass] .sk-basegroup{color:var(--b-text-2);background:rgba(255,255,255,.72)}.sk-editor[data-skin-ui=glass] .sk-basebtn{color:var(--b-text)}.sk-editor[data-skin-ui=glass] .sk-basebtn:hover{background:rgba(255,255,255,.55)}.sk-editor[data-skin-ui=glass] .sk-basebtn[aria-pressed=true]{background:var(--b-accent-soft);box-shadow:inset 0 0 0 1px rgba(0,113,227,.3);color:var(--b-text)}.sk-editor[data-skin-ui=glass] .sk-basebtn[aria-pressed=true] .sw{border-color:rgba(0,0,0,.28)}.sk-editor[data-skin-ui=glass] .sk-hint,.sk-editor[data-skin-ui=glass] .sk-label{color:var(--b-text-2)}.sk-editor[data-skin-ui=glass] .sk-uiswitch{background:var(--b-glass-2);border:1px solid var(--b-stroke);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 1px 0 0 var(--b-stroke) inset}.sk-editor[data-skin-ui=glass] .sk-uibtn{color:var(--b-text-2);border-color:transparent}.sk-editor[data-skin-ui=glass] .sk-uibtn[aria-pressed=true]{background:var(--b-glass-hi);color:var(--b-accent);border-color:var(--b-stroke);box-shadow:0 1px 3px rgba(0,0,0,.12)}.sk-editor[data-skin-ui=doodle]{color:var(--c-ink);font-family:var(--c-font)}.sk-editor[data-skin-ui=doodle] .sk-bar{padding-bottom:12px;border-bottom:3px dashed var(--c-line)}.sk-editor[data-skin-ui=doodle] .sk-brandmark{font-size:19px;rotate:-6deg;color:var(--c-accent)}.sk-editor[data-skin-ui=doodle] .sk-name{border:2.5px solid var(--c-line);background:#fff;font-family:inherit;font-weight:700;border-radius:14px 8px 14px 8px/8px 14px 8px 14px;box-shadow:3px 3px 0 rgba(43,33,24,.16);padding-top:7px;padding-bottom:7px}.sk-editor[data-skin-ui=doodle] .sk-name:focus{outline:0;background:var(--c-mint);box-shadow:3px 3px 0 rgba(43,33,24,.3)}.sk-editor[data-skin-ui=doodle] .sk-dirty{color:var(--c-line);background:var(--c-yellow);border:2.5px solid var(--c-line);border-radius:12px 6px 12px 6px;transform:rotate(-3deg);box-shadow:2px 2px 0 rgba(43,33,24,.22)}.sk-editor[data-skin-ui=doodle] .sk-btn{color:var(--c-ink);background:#fff;border:2.5px solid var(--c-line);border-radius:14px 8px 14px 8px/8px 14px 8px 14px;box-shadow:3px 3px 0 var(--c-line);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-btn:hover{background:var(--c-yellow);transform:rotate(-1deg)}.sk-editor[data-skin-ui=doodle] .sk-btn:active{transform:translate(3px,3px);box-shadow:0 0 0 var(--c-line)}.sk-editor[data-skin-ui=doodle] .sk-btn.primary{background:var(--c-mint);color:var(--c-ink);box-shadow:4px 4px 0 var(--c-line)}.sk-editor[data-skin-ui=doodle] .sk-btn.primary:hover{background:#8fdcbb;transform:rotate(1deg)}.sk-editor[data-skin-ui=doodle] .sk-btn.danger{color:var(--c-danger)}.sk-editor[data-skin-ui=doodle] .sk-btn.danger:hover{background:var(--c-pink)}.sk-editor[data-skin-ui=doodle] .sk-btn.danger.armed{background:var(--c-danger);color:#fff;box-shadow:4px 4px 0 var(--c-line);animation:c-wiggle .4s ease}@keyframes c-wiggle{0%,100%{transform:rotate(0)}25%{transform:rotate(-3deg)}75%{transform:rotate(3deg)}}.sk-editor[data-skin-ui=doodle] .sk-mini{background:#fff;color:var(--c-ink);border:2.5px solid var(--c-line);border-radius:11px 6px 11px 6px/6px 11px 6px 11px;box-shadow:2px 2px 0 rgba(43,33,24,.45);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-mini:hover{background:var(--c-blue)}.sk-editor[data-skin-ui=doodle] .sk-mini:active{transform:translate(2px,2px);box-shadow:0 0 0}.sk-editor[data-skin-ui=doodle] .sk-mini.sk-ghost{border-width:0;box-shadow:none;background:0 0}.sk-editor[data-skin-ui=doodle] .sk-mini.sk-ghost:hover{background:rgba(43,33,24,.08)}.sk-editor[data-skin-ui=doodle] .sk-stage{border:3px solid var(--c-line);background:var(--c-yellow);border-radius:20px 12px 22px 14px/14px 22px 12px 20px;box-shadow:5px 5px 0 rgba(43,33,24,.18)}.sk-editor[data-skin-ui=doodle] .sk-stagehint{color:var(--c-soft);font-weight:700;rotate:-1.5deg;display:inline-block}.sk-editor[data-skin-ui=doodle] .sk-panel{background:#fffdf4;border:2.5px solid var(--c-line);border-radius:16px 9px 16px 9px/9px 16px 9px 16px;box-shadow:4px 4px 0 rgba(43,33,24,.14)}.sk-editor[data-skin-ui=doodle] .sk-h{color:var(--c-ink);font-family:inherit;rotate:-1deg;display:inline-block}.sk-editor[data-skin-ui=doodle] .sk-colorrow:hover{background:rgba(255,209,102,.3)}.sk-editor[data-skin-ui=doodle] .sk-colorrow:nth-child(2n):hover{background:rgba(168,230,207,.3)}.sk-editor[data-skin-ui=doodle] .sk-swatch{border:2.5px solid var(--c-line);border-radius:9px 5px 9px 5px/5px 9px 5px 9px}.sk-editor[data-skin-ui=doodle] .sk-res{border:2.5px solid var(--c-line);background:#fff;font-family:inherit;font-weight:700;border-radius:10px 6px 10px 6px/6px 10px 6px 10px}.sk-editor[data-skin-ui=doodle] .sk-shapeghead{color:var(--c-ink);font-family:inherit;font-weight:700;padding-top:2px;padding-bottom:2px}.sk-editor[data-skin-ui=doodle] .sk-shapeghead:hover{background:rgba(168,230,207,.34)}.sk-editor[data-skin-ui=doodle] .sk-shapecol{gap:4px}.sk-editor[data-skin-ui=doodle] .sk-shapegroup{border:2.5px solid var(--c-line);border-radius:15px 8px 15px 8px/8px 15px 8px 15px;background:var(--c-paper-2);box-shadow:3px 3px 0 rgba(43,33,24,.14)}.sk-editor[data-skin-ui=doodle] .sk-shapegroup+.sk-shapegroup{margin-top:7px}.sk-editor[data-skin-ui=doodle] .sk-shapeLabel,.sk-editor[data-skin-ui=doodle] .sk-val{color:var(--c-soft);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-shapeRange{accent-color:var(--c-accent)}.sk-editor[data-skin-ui=doodle] .sk-shapeRange::-webkit-slider-runnable-track{height:6px;background:rgba(43,33,24,.13);border-radius:999px}.sk-editor[data-skin-ui=doodle] .sk-shapeRange::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:15px;height:15px;margin-top:-4.5px;border-radius:50%;background:var(--c-accent);border:2px solid var(--c-line);cursor:pointer}.sk-editor[data-skin-ui=doodle] .sk-size{accent-color:var(--c-accent)}.sk-editor[data-skin-ui=doodle] .sk-size::-webkit-slider-runnable-track{height:6px;background:rgba(43,33,24,.13);border-radius:999px}.sk-editor[data-skin-ui=doodle] .sk-size::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:15px;height:15px;margin-top:-4.5px;border-radius:50%;background:var(--c-accent);border:2px solid var(--c-line);cursor:pointer}.sk-editor[data-skin-ui=doodle] .sk-slot{color:var(--c-soft);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-slot:hover{background:rgba(162,210,255,.34)}.sk-editor[data-skin-ui=doodle] .sk-slot[aria-pressed=true]{background:var(--c-yellow);color:var(--c-ink);box-shadow:0 0 0 2.5px var(--c-line)}.sk-editor[data-skin-ui=doodle] .sk-slothumb{border:2.5px solid var(--c-line);border-radius:9px 5px 9px 5px/5px 9px 5px 9px}.sk-editor[data-skin-ui=doodle] .sk-canvaswrap{border:3px solid var(--c-line);border-radius:14px 8px 14px 8px/8px 14px 8px 14px;background:#fff;box-shadow:4px 4px 0 rgba(43,33,24,.16)}.sk-editor[data-skin-ui=doodle] .sk-tool{color:var(--c-ink);background:#fff;border:2.5px solid var(--c-line);border-radius:13px 7px 13px 7px/7px 13px 7px 13px;font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-tool:hover{background:var(--c-lilac)}.sk-editor[data-skin-ui=doodle] .sk-tool[aria-pressed=true]{background:var(--c-blue);color:var(--c-ink);box-shadow:3px 3px 0 rgba(43,33,24,.22)}.sk-editor[data-skin-ui=doodle] .sk-size{accent-color:var(--c-accent)}.sk-editor[data-skin-ui=doodle] .sk-basegroup{color:var(--c-soft);background:var(--c-paper);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-basebtn{color:var(--c-ink);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-basebtn:hover{background:rgba(255,209,102,.34)}.sk-editor[data-skin-ui=doodle] .sk-basebtn[aria-pressed=true]{background:var(--c-mint);box-shadow:inset 0 0 0 2.5px var(--c-line)}.sk-editor[data-skin-ui=doodle] .sk-basebtn[aria-pressed=true] .sw{border-color:var(--c-line)}.sk-editor[data-skin-ui=doodle] .sk-hint,.sk-editor[data-skin-ui=doodle] .sk-label{color:var(--c-soft)}.sk-editor[data-skin-ui=doodle] .sk-hint{font-family:inherit}.sk-editor[data-skin-ui=doodle] .sk-uiswitch{background:rgba(43,33,24,.06);border:2.5px solid var(--c-line);border-radius:13px 7px 13px 7px/7px 13px 7px 13px;box-shadow:2px 2px 0 rgba(43,33,24,.14)}.sk-editor[data-skin-ui=doodle] .sk-uibtn{color:var(--c-ink);font-family:inherit;font-weight:700}.sk-editor[data-skin-ui=doodle] .sk-uibtn[aria-pressed=true]{background:var(--c-blue);border-color:var(--c-line);box-shadow:2px 2px 0 rgba(43,33,24,.3)}
+/* ---------------------------------------------------------------------------
+ * editor-themes.css — 皮肤编辑器的两套视觉语言
+ *
+ *   [data-skin-ui="glass"]  B 液态玻璃（macOS Liquid Glass）
+ *   [data-skin-ui="doodle"]  C 卡通涂鸦（手绘涂鸦本）
+ *
+ * 为什么合并成一个文件而不是两个 <link>：
+ *   两个 <link> 切换要 disable/enable —— 中间有一次样式重算的闪烁，
+ *   而且两个文件的加载顺序决定谁赢（层叠不确定）。
+ *   合并后用属性门控，切换只是改一个属性值：
+ *   零闪烁、零额外请求、层叠关系完全确定。
+ *
+ * 为什么用属性门控而不是给两套各写一份前缀：
+ *   结构层（editor-core.css）完全相同，两套主题用同一批类名 ——
+ *   门控之后同一个类名在两套下长得不一样，这正是「只换视觉、不换结构」。
+ *
+ * 变量名保留各自前缀（--b-* / --c-*）：
+ *   切换瞬间同一份 DOM 上可能两套变量都存在，前缀隔离让「谁生效」一眼可辨。
+ *
+ * ⚠️ 这份文件是**手写**的，不是从 theme-b/theme-c 脚本拼出来的。
+ *   试过用脚本按大括号深度加前缀，结果把块内的声明也加了前缀
+ *   （`--b-text: #1c1c1e` 变成 `.sk-editor[...] --b-text: #1c1c1e`）——
+ *   CSS 语法直接坏掉。手写 300 行确定正确的 CSS，比维护一个脆弱的
+ *   转换器可靠得多。以后要改主题，直接改这里。
+ * ------------------------------------------------------------------------- */
+
+/* ===========================================================================
+   通用骨架 —— 两套共用的部分
+   =========================================================================== */
+
+/* 主题容器：门控属性挂在这里 */
+.sk-editor {
+  transition: color .18s ease, background-color .18s ease;
+}
+.sk-editor[data-skin-ui="glass"],
+.sk-editor[data-skin-ui="doodle"] {
+  transition: color .18s ease, background-color .18s ease;
+}
+
+/* ===========================================================================
+   B 液态玻璃
+   =========================================================================== */
+
+.sk-editor[data-skin-ui="glass"] {
+  /* ⚠️ 变量本体在 assets/ui-theme-vars.css 里（挂在 :root 上，全局共用）——
+     设置窗口和右键菜单也要用同一套。这里只补编辑器专属的两条属性。
+     别再在这里重复定义 --b-*，两处定义会漂移。 */
+  color: var(--b-text);
+  /* 玻璃要磨的是背后那层渐变 */
+  isolation: isolate;
+}
+
+/* ---------- 舞台：玻璃卡片里的玻璃 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-stage {
+  border: 1px solid var(--b-stroke);
+  background: rgba(255, 255, 255, .30);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow:
+    0 1px 0 0 var(--b-stroke) inset,
+    0 12px 32px rgba(0, 0, 0, .10),
+    0 2px 8px rgba(0, 0, 0, .05);
+  border-radius: var(--b-radius-lg);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sk-editor[data-skin-ui="glass"] .sk-stage { background: rgba(255, 255, 255, .92); }
+}
+.sk-editor[data-skin-ui="glass"] .sk-stagehint { color: var(--b-text-2); }
+
+/* ---------- 区块卡片 ----------
+   三栏布局下每块内容是一张独立卡片，边界要清楚 ——
+   用户一眼知道「配色」和「底子」是两个东西，而不是一长条连续的面板。 */
+.sk-editor[data-skin-ui="glass"] .sk-panel {
+  background: var(--b-glass);
+  border: 1px solid var(--b-stroke);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  box-shadow: 0 1px 0 0 var(--b-stroke) inset, 0 4px 14px rgba(0, 0, 0, .07);
+  border-radius: var(--b-radius);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sk-editor[data-skin-ui="glass"] .sk-panel { background: rgba(255, 255, 255, .92); }
+}
+.sk-editor[data-skin-ui="glass"] .sk-h { color: var(--b-text-2); }
+
+/* ---------- 顶栏 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-bar { padding-bottom: 12px; }
+.sk-editor[data-skin-ui="glass"] .sk-brandmark { font-size: 16px; color: var(--b-accent); }
+.sk-editor[data-skin-ui="glass"] .sk-name {
+  border: 1px solid var(--b-stroke-2);
+  background: var(--b-glass);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: 0 1px 0 0 var(--b-stroke) inset;
+  font-weight: 500;
+  letter-spacing: .01em;
+}
+.sk-editor[data-skin-ui="glass"] .sk-name::placeholder { color: var(--b-text-3); }
+.sk-editor[data-skin-ui="glass"] .sk-name:focus {
+  outline: none;
+  background: var(--b-glass-hi);
+  box-shadow: 0 0 0 3px var(--b-accent-soft), 0 1px 0 0 var(--b-stroke) inset;
+}
+.sk-editor[data-skin-ui="glass"] .sk-dirty {
+  color: #b25000;
+  background: rgba(255, 159, 10, .16);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* ---------- 按钮 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-btn {
+  background: var(--b-glass);
+  color: var(--b-text);
+  border: 1px solid var(--b-stroke);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: 0 1px 0 0 var(--b-stroke) inset, 0 2px 6px rgba(0, 0, 0, .06);
+}
+.sk-editor[data-skin-ui="glass"] .sk-btn:hover { background: var(--b-glass-hi); }
+.sk-editor[data-skin-ui="glass"] .sk-btn.primary {
+  background: var(--b-accent);
+  color: #fff;
+  border-color: transparent;
+  box-shadow: 0 1px 0 0 rgba(255, 255, 255, .35) inset, 0 4px 12px rgba(0, 113, 227, .28);
+}
+.sk-editor[data-skin-ui="glass"] .sk-btn.primary:hover { background: #0077ed; }
+.sk-editor[data-skin-ui="glass"] .sk-btn.danger { color: var(--b-danger); }
+.sk-editor[data-skin-ui="glass"] .sk-btn.danger:hover { background: rgba(255, 59, 48, .10); }
+.sk-editor[data-skin-ui="glass"] .sk-btn.danger.armed {
+  background: var(--b-danger);
+  color: #fff;
+  border-color: transparent;
+}
+.sk-editor[data-skin-ui="glass"] .sk-mini {
+  background: var(--b-glass);
+  color: var(--b-text-2);
+  border: 1px solid var(--b-stroke);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.sk-editor[data-skin-ui="glass"] .sk-mini:hover { background: var(--b-glass-hi); color: var(--b-text); }
+.sk-editor[data-skin-ui="glass"] .sk-mini.sk-ghost { background: transparent; border-color: transparent; }
+.sk-editor[data-skin-ui="glass"] .sk-mini.sk-ghost:hover { background: rgba(255, 255, 255, .55); }
+
+/* ---------- 配色 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-colorrow:hover { background: rgba(255, 255, 255, .5); }
+.sk-editor[data-skin-ui="glass"] .sk-swatch {
+  box-shadow: 0 0 0 1px var(--b-stroke-2), 0 1px 3px rgba(0, 0, 0, .10);
+}
+.sk-editor[data-skin-ui="glass"] .sk-res {
+  background: var(--b-glass);
+  border: 1px solid var(--b-stroke-2);
+  color: var(--b-text);
+}
+
+/* ---------- 体型 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-shapeghead {
+  color: var(--b-text);
+  /* ⚠️ 「一屏装得下」是硬约束 —— 体型栏是底部横跨的一整条，
+     7 个分组一共 19 个滑杆，每多 1px 就往视口外推 1px。
+     核心层给的是 padding:8px（用户手改的），这里按主题各自压到刚好装下：
+       glass  4px 上下 → 体型栏 259px，文档 795 = 视口 795
+       doodle 2px 上下 → 体型栏 255px，文档 795 = 视口 795
+     只在**主题层**覆盖，核心层（editor-core.css）一行不动。 */
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.sk-editor[data-skin-ui="glass"] .sk-shapeghead:hover { background: rgba(255, 255, 255, .45); }
+/* 列内两组之间的间距也从 8px 收到 4px */
+.sk-editor[data-skin-ui="glass"] .sk-shapecol { gap: 4px; }
+.sk-editor[data-skin-ui="glass"] .sk-shapegroup {
+  background: var(--b-glass);
+  border: 1px solid var(--b-stroke);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 1px 0 0 var(--b-stroke) inset;
+}
+.sk-editor[data-skin-ui="glass"] .sk-shapegroup + .sk-shapegroup { margin-top: 7px; }
+.sk-editor[data-skin-ui="glass"] .sk-shapeLabel,
+.sk-editor[data-skin-ui="glass"] .sk-val { color: var(--b-text-2); }
+.sk-editor[data-skin-ui="glass"] .sk-shapeRange { accent-color: var(--b-accent); }
+.sk-editor[data-skin-ui="glass"] .sk-shapeRange::-webkit-slider-runnable-track,
+.sk-editor[data-skin-ui="glass"] .sk-size::-webkit-slider-runnable-track {
+  height: 5px;
+  background: rgba(28, 28, 30, .13);
+  border-radius: 999px;
+}
+.sk-editor[data-skin-ui="glass"] .sk-shapeRange::-webkit-slider-thumb,
+.sk-editor[data-skin-ui="glass"] .sk-size::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #fff;
+  border: .5px solid rgba(0, 0, 0, .18);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .18), 0 0 0 4px rgba(0, 113, 227, 0);
+  cursor: pointer;
+  transition: box-shadow .12s;
+}
+.sk-editor[data-skin-ui="glass"] .sk-shapeRange:active::-webkit-slider-thumb,
+.sk-editor[data-skin-ui="glass"] .sk-size:active::-webkit-slider-thumb {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .18), 0 0 0 4px var(--b-accent-soft);
+}
+
+/* ---------- 花纹 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-slot { color: var(--b-text-2); }
+.sk-editor[data-skin-ui="glass"] .sk-slot:hover { background: rgba(255, 255, 255, .45); }
+.sk-editor[data-skin-ui="glass"] .sk-slot[aria-pressed="true"] {
+  background: var(--b-glass-hi);
+  color: var(--b-text);
+  box-shadow: 0 0 0 1.5px var(--b-accent), 0 2px 8px rgba(0, 113, 227, .16);
+}
+.sk-editor[data-skin-ui="glass"] .sk-slothumb {
+  box-shadow: 0 0 0 1px var(--b-stroke-2);
+  border-radius: 9px;
+}
+.sk-editor[data-skin-ui="glass"] .sk-canvaswrap {
+  border: 1px solid var(--b-stroke);
+  border-radius: var(--b-radius);
+  background: rgba(255, 255, 255, .35);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 1px 0 0 var(--b-stroke) inset;
+}
+.sk-editor[data-skin-ui="glass"] .sk-tool {
+  color: var(--b-text);
+  background: var(--b-glass);
+  border: 1px solid var(--b-stroke);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.sk-editor[data-skin-ui="glass"] .sk-tool:hover { background: var(--b-glass-hi); }
+.sk-editor[data-skin-ui="glass"] .sk-tool[aria-pressed="true"] {
+  background: var(--b-accent);
+  color: #fff;
+  border-color: transparent;
+  box-shadow: 0 2px 8px rgba(0, 113, 227, .26);
+}
+.sk-editor[data-skin-ui="glass"] .sk-size { accent-color: var(--b-accent); }
+
+/* ---------- 底子 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-basegroup { color: var(--b-text-2); background: rgba(255, 255, 255, .72); }
+.sk-editor[data-skin-ui="glass"] .sk-basebtn { color: var(--b-text); }
+.sk-editor[data-skin-ui="glass"] .sk-basebtn:hover { background: rgba(255, 255, 255, .55); }
+.sk-editor[data-skin-ui="glass"] .sk-basebtn[aria-pressed="true"] {
+  background: var(--b-accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(0, 113, 227, .30);
+  color: var(--b-text);
+}
+.sk-editor[data-skin-ui="glass"] .sk-basebtn[aria-pressed="true"] .sw { border-color: rgba(0, 0, 0, .28); }
+
+/* ---------- 文本 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-hint,
+.sk-editor[data-skin-ui="glass"] .sk-label { color: var(--b-text-2); }
+
+/* ---------- 界面风格切换按钮 ---------- */
+.sk-editor[data-skin-ui="glass"] .sk-uiswitch {
+  background: var(--b-glass-2);
+  border: 1px solid var(--b-stroke);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 1px 0 0 var(--b-stroke) inset;
+}
+.sk-editor[data-skin-ui="glass"] .sk-uibtn {
+  color: var(--b-text-2);
+  border-color: transparent;
+}
+.sk-editor[data-skin-ui="glass"] .sk-uibtn[aria-pressed="true"] {
+  background: var(--b-glass-hi);
+  color: var(--b-accent);
+  border-color: var(--b-stroke);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+}
+
+/* ===========================================================================
+   C 卡通涂鸦
+   =========================================================================== */
+
+.sk-editor[data-skin-ui="doodle"] {
+  /* ⚠️ 变量本体在 assets/ui-theme-vars.css 里（全局共用）。别重复定义。 */
+  color: var(--c-ink);
+  font-family: var(--c-font);
+}
+
+/* ---------- 顶栏 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-bar {
+  padding-bottom: 12px;
+  border-bottom: 3px dashed var(--c-line);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-brandmark {
+  font-size: 19px;
+  /* ⚠️ 旋转会让元素的视觉包围盒变大，从而虚增行高。
+     -12° 时顶栏从 52px 长到 57px，累加后整个编辑器超出视口。
+     收到 -6°：手绘感保留（还是斜的），包围盒只多 1~2px。 */
+  rotate: -6deg;
+  color: var(--c-accent);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-name {
+  border: 2.5px solid var(--c-line);
+  background: #fff;
+  font-family: inherit;
+  font-weight: 700;
+  border-radius: 14px 8px 14px 8px / 8px 14px 8px 14px;
+  box-shadow: 3px 3px 0 rgba(43, 33, 24, .16);
+  /* ⚠️ doodle 的粗描边（2.5px）比 glass（1px）多 3px 高度。
+     描边是涂鸦风格的核心，不能去掉 —— 改从 padding 里找补 1px，
+     让 doodle 的顶栏和 glass 等高，「一屏装下」在两套主题下都成立。 */
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-name:focus {
+  outline: none;
+  background: var(--c-mint);
+  box-shadow: 3px 3px 0 rgba(43, 33, 24, .30);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-dirty {
+  color: var(--c-line);
+  background: var(--c-yellow);
+  border: 2.5px solid var(--c-line);
+  border-radius: 12px 6px 12px 6px;
+  transform: rotate(-3deg);
+  box-shadow: 2px 2px 0 rgba(43, 33, 24, .22);
+}
+
+/* ---------- 按钮：贴纸感 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-btn {
+  color: var(--c-ink);
+  background: #fff;
+  border: 2.5px solid var(--c-line);
+  border-radius: 14px 8px 14px 8px / 8px 14px 8px 14px;
+  box-shadow: 3px 3px 0 var(--c-line);
+  font-family: inherit;
+  font-weight: 700;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-btn:hover { background: var(--c-yellow); transform: rotate(-1deg); }
+.sk-editor[data-skin-ui="doodle"] .sk-btn:active { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--c-line); }
+.sk-editor[data-skin-ui="doodle"] .sk-btn.primary {
+  background: var(--c-mint);
+  color: var(--c-ink);
+  box-shadow: 4px 4px 0 var(--c-line);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-btn.primary:hover { background: #8fdcbb; transform: rotate(1deg); }
+.sk-editor[data-skin-ui="doodle"] .sk-btn.danger { color: var(--c-danger); }
+.sk-editor[data-skin-ui="doodle"] .sk-btn.danger:hover { background: var(--c-pink); }
+.sk-editor[data-skin-ui="doodle"] .sk-btn.danger.armed {
+  background: var(--c-danger);
+  color: #fff;
+  box-shadow: 4px 4px 0 var(--c-line);
+  animation: c-wiggle .4s ease;
+}
+@keyframes c-wiggle {
+  0%, 100% { transform: rotate(0); }
+  25% { transform: rotate(-3deg); }
+  75% { transform: rotate(3deg); }
+}
+.sk-editor[data-skin-ui="doodle"] .sk-mini {
+  background: #fff;
+  color: var(--c-ink);
+  border: 2.5px solid var(--c-line);
+  border-radius: 11px 6px 11px 6px / 6px 11px 6px 11px;
+  box-shadow: 2px 2px 0 rgba(43, 33, 24, .45);
+  font-family: inherit;
+  font-weight: 700;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-mini:hover { background: var(--c-blue); }
+.sk-editor[data-skin-ui="doodle"] .sk-mini:active { transform: translate(2px, 2px); box-shadow: 0 0 0; }
+.sk-editor[data-skin-ui="doodle"] .sk-mini.sk-ghost {
+  /* ⚠️ 用 border-width: 0，不要用 border-color: transparent。
+     透明边框**照样占布局空间** —— doodle 的 .sk-mini 边框是 2.5px，
+     ghost 按钮（体型栏的「全部恢复默认」）就比 glass 高 2px，
+     累加起来整个编辑器在 1240×860 下超出视口 5px（doodle 主题）。
+     ghost 按钮本来就没有描边，宽度归零才符合语义。 */
+  border-width: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-mini.sk-ghost:hover { background: rgba(43, 33, 24, .08); }
+
+/* ---------- 舞台：拍立得 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-stage {
+  border: 3px solid var(--c-line);
+  background: var(--c-yellow);
+  border-radius: 20px 12px 22px 14px / 14px 22px 12px 20px;
+  box-shadow: 5px 5px 0 rgba(43, 33, 24, .18);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-stagehint {
+  color: var(--c-soft);
+  font-weight: 700;
+  /* 用独立 rotate 属性而非 transform —— transform 会虚增行高，见 .sk-h 处的说明 */
+  rotate: -1.5deg;
+  display: inline-block;
+}
+
+/* ---------- 区块卡片：涂鸦本的纸片 ----------
+   每块内容是一张手绘纸片 —— 白纸 + 歪歪扭扭的描边 + 硬阴影。 */
+.sk-editor[data-skin-ui="doodle"] .sk-panel {
+  background: #fffdf4;
+  border: 2.5px solid var(--c-line);
+  border-radius: 16px 9px 16px 9px / 9px 16px 9px 16px;
+  box-shadow: 4px 4px 0 rgba(43, 33, 24, .14);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-h {
+  color: var(--c-ink);
+  font-family: inherit;
+  /* ⚠️ 用独立的 `rotate` 属性，不要用 `transform: rotate()`。
+     transform 会改变元素的**视觉包围盒** —— 标题转 1° 后
+     包围盒变高，整行跟着长高 2px。
+     「体型」标题行因此从 30px 变成 32px，
+     整个编辑器在 1240×860 下超出视口 5px（doodle 主题）。
+     独立的 `rotate` 属性只做视觉旋转，不参与布局计算。 */
+  rotate: -1deg;
+  display: inline-block;
+}
+
+/* ---------- 配色 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-colorrow:hover { background: rgba(255, 209, 102, .30); }
+.sk-editor[data-skin-ui="doodle"] .sk-colorrow:nth-child(even):hover { background: rgba(168, 230, 207, .30); }
+.sk-editor[data-skin-ui="doodle"] .sk-swatch {
+  border: 2.5px solid var(--c-line);
+  border-radius: 9px 5px 9px 5px / 5px 9px 5px 9px;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-res {
+  border: 2.5px solid var(--c-line);
+  background: #fff;
+  font-family: inherit;
+  font-weight: 700;
+  border-radius: 10px 6px 10px 6px / 6px 10px 6px 10px;
+}
+
+/* ---------- 体型 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-shapeghead {
+  color: var(--c-ink); font-family: inherit; font-weight: 700;
+  /* ⚠️ doodle 的分组卡描边 2.5px（glass 是 1px），本身就比 glass 高 1px/组。
+     核心层的 padding:8px 在 doodle 下撑不下，收到 2px 才刚好一屏装下
+     （文档 795 = 视口 795）。跟 glass 一样，只在主题层覆盖。 */
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-shapeghead:hover { background: rgba(168, 230, 207, .34); }
+/* 列内两组之间的间距也从 8px 收到 4px */
+.sk-editor[data-skin-ui="doodle"] .sk-shapecol { gap: 4px; }
+.sk-editor[data-skin-ui="doodle"] .sk-shapegroup {
+  border: 2.5px solid var(--c-line);
+  border-radius: 15px 8px 15px 8px / 8px 15px 8px 15px;
+  background: var(--c-paper-2);
+  box-shadow: 3px 3px 0 rgba(43, 33, 24, .14);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-shapegroup + .sk-shapegroup { margin-top: 7px; }
+.sk-editor[data-skin-ui="doodle"] .sk-shapeLabel,
+.sk-editor[data-skin-ui="doodle"] .sk-val { color: var(--c-soft); font-family: inherit; font-weight: 700; }
+.sk-editor[data-skin-ui="doodle"] .sk-shapeRange { accent-color: var(--c-accent); }
+/* 滑杆在涂鸦风下默认样式太丑 —— 灰黑轨道 + 硬方块手柄。
+   这里统一成：奶白轨道 + 橙色圆手柄，和蜡笔色系一致。 */
+.sk-editor[data-skin-ui="doodle"] .sk-shapeRange::-webkit-slider-runnable-track {
+  height: 6px;
+  background: rgba(43, 33, 24, .13);
+  border-radius: 999px;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-shapeRange::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  border: 2px solid var(--c-line);
+  cursor: pointer;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-size { accent-color: var(--c-accent); }
+.sk-editor[data-skin-ui="doodle"] .sk-size::-webkit-slider-runnable-track {
+  height: 6px;
+  background: rgba(43, 33, 24, .13);
+  border-radius: 999px;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-size::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  border: 2px solid var(--c-line);
+  cursor: pointer;
+}
+
+/* ---------- 花纹 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-slot { color: var(--c-soft); font-family: inherit; font-weight: 700; }
+.sk-editor[data-skin-ui="doodle"] .sk-slot:hover { background: rgba(162, 210, 255, .34); }
+.sk-editor[data-skin-ui="doodle"] .sk-slot[aria-pressed="true"] {
+  background: var(--c-yellow);
+  color: var(--c-ink);
+  box-shadow: 0 0 0 2.5px var(--c-line);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-slothumb {
+  border: 2.5px solid var(--c-line);
+  border-radius: 9px 5px 9px 5px / 5px 9px 5px 9px;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-canvaswrap {
+  border: 3px solid var(--c-line);
+  border-radius: 14px 8px 14px 8px / 8px 14px 8px 14px;
+  background: #fff;
+  box-shadow: 4px 4px 0 rgba(43, 33, 24, .16);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-tool {
+  color: var(--c-ink);
+  background: #fff;
+  border: 2.5px solid var(--c-line);
+  border-radius: 13px 7px 13px 7px / 7px 13px 7px 13px;
+  font-family: inherit;
+  font-weight: 700;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-tool:hover { background: var(--c-lilac); }
+.sk-editor[data-skin-ui="doodle"] .sk-tool[aria-pressed="true"] {
+  background: var(--c-blue);
+  color: var(--c-ink);
+  box-shadow: 3px 3px 0 rgba(43, 33, 24, .22);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-size { accent-color: var(--c-accent); }
+
+/* ---------- 底子 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-basegroup {
+  color: var(--c-soft);
+  background: var(--c-paper);
+  font-family: inherit;
+  font-weight: 700;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-basebtn { color: var(--c-ink); font-family: inherit; font-weight: 700; }
+.sk-editor[data-skin-ui="doodle"] .sk-basebtn:hover { background: rgba(255, 209, 102, .34); }
+.sk-editor[data-skin-ui="doodle"] .sk-basebtn[aria-pressed="true"] {
+  background: var(--c-mint);
+  box-shadow: inset 0 0 0 2.5px var(--c-line);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-basebtn[aria-pressed="true"] .sw { border-color: var(--c-line); }
+
+/* ---------- 文本 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-hint,
+.sk-editor[data-skin-ui="doodle"] .sk-label { color: var(--c-soft); }
+.sk-editor[data-skin-ui="doodle"] .sk-hint { font-family: inherit; }
+
+/* ---------- 界面风格切换按钮 ---------- */
+.sk-editor[data-skin-ui="doodle"] .sk-uiswitch {
+  background: rgba(43, 33, 24, .06);
+  border: 2.5px solid var(--c-line);
+  border-radius: 13px 7px 13px 7px / 7px 13px 7px 13px;
+  box-shadow: 2px 2px 0 rgba(43, 33, 24, .14);
+}
+.sk-editor[data-skin-ui="doodle"] .sk-uibtn {
+  color: var(--c-ink);
+  font-family: inherit;
+  font-weight: 700;
+}
+.sk-editor[data-skin-ui="doodle"] .sk-uibtn[aria-pressed="true"] {
+  background: var(--c-blue);
+  border-color: var(--c-line);
+  box-shadow: 2px 2px 0 rgba(43, 33, 24, .30);
+}

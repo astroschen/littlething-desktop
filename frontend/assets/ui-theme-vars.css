@@ -1,1 +1,150 @@
-:root[data-skin-ui=glass]{--b-text:#1c1c1e;--b-text-2:rgba(28, 28, 30, .62);--b-text-3:rgba(28, 28, 30, .40);--b-glass:rgba(255, 255, 255, .58);--b-glass-2:rgba(255, 255, 255, .74);--b-glass-hi:rgba(255, 255, 255, .92);--b-stroke:rgba(255, 255, 255, .70);--b-stroke-2:rgba(0, 0, 0, .10);--b-accent:#0071e3;--b-accent-soft:rgba(0, 113, 227, .12);--b-danger:#ff3b30;--b-radius:14px;--b-radius-lg:20px;--b-font:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;--b-font-round:ui-rounded,"SF Pro Rounded","PingFang SC","Microsoft YaHei",sans-serif;--b-border:1px solid var(--b-stroke);--b-shadow:0 1px 0 0 var(--b-stroke) inset,0 8px 24px rgba(0, 0, 0, .10),0 2px 6px rgba(0, 0, 0, .05)}:root[data-skin-ui=doodle]{--c-ink:#2b2118;--c-soft:#6b5b4a;--c-paper:#fff8e7;--c-paper-2:#fffdf4;--c-line:#2b2118;--c-yellow:#ffd166;--c-pink:#ff9fb2;--c-mint:#a8e6cf;--c-blue:#a2d2ff;--c-lilac:#d4b5ff;--c-accent:#f4652f;--c-danger:#d9412c;--c-font:"Comic Sans MS","Chalkboard SE","Segoe Print",ui-rounded,system-ui,sans-serif;--c-font-round:"Comic Sans MS","Chalkboard SE","Segoe Print",ui-rounded,system-ui,sans-serif;--c-border:2.5px solid var(--c-line);--c-radius:11px 6px 11px 6px/6px 11px 6px 11px;--c-radius-lg:14px 8px 14px 8px/8px 14px 8px 14px;--c-shadow:3px 3px 0 var(--c-line)}:root[data-skin-ui=doodle],:root[data-skin-ui=glass]{--ui-transition:color .18s ease,background-color .18s ease,border-color .18s ease}:root[data-skin-ui=glass]{--ui-text:var(--b-text);--ui-text-2:var(--b-text-2);--ui-text-3:var(--b-text-3);--ui-panel:var(--b-glass);--ui-panel-2:var(--b-glass-2);--ui-panel-hi:var(--b-glass-hi);--ui-stroke:var(--b-stroke);--ui-stroke-2:var(--b-stroke-2);--ui-accent:var(--b-accent);--ui-accent-soft:var(--b-accent-soft);--ui-danger:var(--b-danger);--ui-radius:var(--b-radius);--ui-radius-lg:var(--b-radius-lg);--ui-font:var(--b-font);--ui-font-round:var(--b-font-round);--ui-border:var(--b-border);--ui-shadow:var(--b-shadow);--ui-page-bg:radial-gradient(ellipse 62% 46% at 12% 2%, #ffd9a8 0%, transparent 62%),radial-gradient(ellipse 58% 42% at 92% 12%, #a8d8ff 0%, transparent 64%),radial-gradient(ellipse 60% 48% at 54% 100%, #ffc0d4 0%, transparent 62%),linear-gradient(160deg, #f6f7fb 0%, #eef1f6 100%);--ui-panel-solid:rgba(255, 255, 255, .72)}:root[data-skin-ui=doodle]{--ui-text:var(--c-ink);--ui-text-2:var(--c-soft);--ui-text-3:var(--c-soft);--ui-panel:var(--c-paper);--ui-panel-2:var(--c-paper-2);--ui-panel-hi:#ffffff;--ui-stroke:var(--c-line);--ui-stroke-2:var(--c-line);--ui-accent:var(--c-accent);--ui-accent-soft:rgba(244, 101, 47, .16);--ui-danger:var(--c-danger);--ui-radius:var(--c-radius);--ui-radius-lg:var(--c-radius-lg);--ui-font:var(--c-font);--ui-font-round:var(--c-font-round);--ui-border:var(--c-border);--ui-shadow:var(--c-shadow);--ui-page-bg:var(--c-paper);--ui-panel-solid:var(--c-paper-2)}
+/* ---------------------------------------------------------------------------
+ * ui-theme-vars.css — 全局共享的主题变量
+ *
+ *   [data-skin-ui="glass"]  B 液态玻璃（macOS Liquid Glass）
+ *   [data-skin-ui="doodle"] C 卡通涂鸦（手绘涂鸦本）
+ *
+ * 为什么单独抽一个文件：
+ *   到这一版为止，两套主题的视觉语言只活在皮肤编辑器里（editor-themes.css）。
+ *   现在设置窗口、右键菜单也要跟着换皮 —— 如果三处各写一份变量，
+ *   改一次颜色要动三个文件，早晚会漏。
+ *   所以把「颜色/圆角/描边」这类**纯变量**抽到这一份，三处共用；
+ *   各自的**结构**（怎么排、什么形状）仍然留在自己的文件里。
+ *
+ * 为什么挂在 :root 而不是 .sk-editor：
+ *   设置窗口和右键菜单的根元素不是 .sk-editor，挂那儿它们取不到变量。
+ *   :root[data-skin-ui] 哪儿都能用，编辑器那边只要让 <html> 也带上这个属性
+ *   （editor.js 的 setUiTheme 会同步），两边就完全一致。
+ *
+ * ⚠️ 变量名保留各自前缀（--b-* / --c-*）：
+ *   切换瞬间同一份 DOM 上可能两套变量都存在，前缀隔离让「谁生效」一眼可辨。
+ *
+ * ⚠️ 这份文件是**手写**的 —— 脚本按大括号深度加前缀会把块内声明也加前缀，
+ *   CSS 直接坏掉。以后要改主题，直接改这里。
+ * ------------------------------------------------------------------------- */
+
+/* ===========================================================================
+   B 液态玻璃
+   =========================================================================== */
+:root[data-skin-ui="glass"] {
+  --b-text: #1c1c1e;
+  --b-text-2: rgba(28, 28, 30, .62);
+  --b-text-3: rgba(28, 28, 30, .40);
+  --b-glass: rgba(255, 255, 255, .58);
+  --b-glass-2: rgba(255, 255, 255, .74);
+  --b-glass-hi: rgba(255, 255, 255, .92);
+  --b-stroke: rgba(255, 255, 255, .70);
+  --b-stroke-2: rgba(0, 0, 0, .10);
+  --b-accent: #0071e3;
+  --b-accent-soft: rgba(0, 113, 227, .12);
+  --b-danger: #ff3b30;
+  --b-radius: 14px;
+  --b-radius-lg: 20px;
+
+  --b-font: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --b-font-round: ui-rounded, "SF Pro Rounded", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --b-border: 1px solid var(--b-stroke);
+  --b-shadow:
+    0 1px 0 0 var(--b-stroke) inset,
+    0 8px 24px rgba(0, 0, 0, .10),
+    0 2px 6px rgba(0, 0, 0, .05);
+}
+
+/* ===========================================================================
+   C 卡通涂鸦
+   =========================================================================== */
+:root[data-skin-ui="doodle"] {
+  --c-ink: #2b2118;
+  --c-soft: #6b5b4a;
+  --c-paper: #fff8e7;
+  --c-paper-2: #fffdf4;
+  --c-line: #2b2118;
+  --c-yellow: #ffd166;
+  --c-pink: #ff9fb2;
+  --c-mint: #a8e6cf;
+  --c-blue: #a2d2ff;
+  --c-lilac: #d4b5ff;
+  --c-accent: #f4652f;
+  --c-danger: #d9412c;
+
+  --c-font: "Comic Sans MS", "Chalkboard SE", "Segoe Print", ui-rounded, system-ui, sans-serif;
+  --c-font-round: "Comic Sans MS", "Chalkboard SE", "Segoe Print", ui-rounded, system-ui, sans-serif;
+  --c-border: 2.5px solid var(--c-line);
+  --c-radius: 11px 6px 11px 6px / 6px 11px 6px 11px;
+  --c-radius-lg: 14px 8px 14px 8px / 8px 14px 8px 14px;
+  --c-shadow: 3px 3px 0 var(--c-line);
+}
+
+/* ===========================================================================
+   跨主题的语义别名 —— 各页面用这些，不用直接碰 --b-* / --c-*
+   ===========================================================================
+   这样设置窗口和菜单写样式时只认「文字色 / 面板底色 / 描边」，
+   换主题时这些别名自动指向对应的那一套。 */
+:root[data-skin-ui="glass"],
+:root[data-skin-ui="doodle"] {
+  --ui-transition: color .18s ease, background-color .18s ease, border-color .18s ease;
+}
+
+:root[data-skin-ui="glass"] {
+  --ui-text: var(--b-text);
+  --ui-text-2: var(--b-text-2);
+  --ui-text-3: var(--b-text-3);
+  --ui-panel: var(--b-glass);
+  --ui-panel-2: var(--b-glass-2);
+  --ui-panel-hi: var(--b-glass-hi);
+  --ui-stroke: var(--b-stroke);
+  --ui-stroke-2: var(--b-stroke-2);
+  --ui-accent: var(--b-accent);
+  --ui-accent-soft: var(--b-accent-soft);
+  --ui-danger: var(--b-danger);
+  --ui-radius: var(--b-radius);
+  --ui-radius-lg: var(--b-radius-lg);
+  --ui-font: var(--b-font);
+  --ui-font-round: var(--b-font-round);
+  --ui-border: var(--b-border);
+  --ui-shadow: var(--b-shadow);
+  /* ⚠️⚠️ 渐变的半径必须用**百分比**，不能用 px。
+   *
+   *   原来写的是 `radial-gradient(900px 460px at 14% 6%, ...)` ——
+   *   900px 是**固定**半径。而设置窗口的内容区只有 400px 宽：
+   *   一个 900px 的椭圆远远超出容器，窗口里只看得到它正中心的一小块，
+   *   颜色几乎不衰减 → 三个大色块直接撞在一起 → 用户说的「拼接感」。
+   *
+   *   同一个窗口宽 1240px 的皮肤编辑器反而没问题 ——
+   *   那里 900px 的椭圆有足够空间柔和地淡出去。
+   *   同一份背景，两种观感，差别只在**容器尺寸**。
+   *
+   *   改成百分比之后，椭圆按容器尺寸等比缩放：
+   *   440px 窄窗和 1240px 宽窗都是「一团柔和的色雾」，不会出现硬边。
+   *
+   *   顺带用 `ellipse` 明确形状：百分比半径配 ellipse 才有「铺满感」。
+   */
+  --ui-page-bg:
+    radial-gradient(ellipse 62% 46% at 12% 2%, #ffd9a8 0%, transparent 62%),
+    radial-gradient(ellipse 58% 42% at 92% 12%, #a8d8ff 0%, transparent 64%),
+    radial-gradient(ellipse 60% 48% at 54% 100%, #ffc0d4 0%, transparent 62%),
+    linear-gradient(160deg, #f6f7fb 0%, #eef1f6 100%);
+  --ui-panel-solid: rgba(255, 255, 255, .72);
+}
+
+:root[data-skin-ui="doodle"] {
+  --ui-text: var(--c-ink);
+  --ui-text-2: var(--c-soft);
+  --ui-text-3: var(--c-soft);
+  --ui-panel: var(--c-paper);
+  --ui-panel-2: var(--c-paper-2);
+  --ui-panel-hi: #ffffff;
+  --ui-stroke: var(--c-line);
+  --ui-stroke-2: var(--c-line);
+  --ui-accent: var(--c-accent);
+  --ui-accent-soft: rgba(244, 101, 47, .16);
+  --ui-danger: var(--c-danger);
+  --ui-radius: var(--c-radius);
+  --ui-radius-lg: var(--c-radius-lg);
+  --ui-font: var(--c-font);
+  --ui-font-round: var(--c-font-round);
+  --ui-border: var(--c-border);
+  --ui-shadow: var(--c-shadow);
+  --ui-page-bg: var(--c-paper);
+  --ui-panel-solid: var(--c-paper-2);
+}

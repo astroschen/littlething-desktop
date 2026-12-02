@@ -1,1 +1,63 @@
-:root[data-skin-ui=glass] .menu{background:rgba(255,255,255,.62);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);border:1px solid rgba(255,255,255,.78);box-shadow:0 1px 0 0 rgba(255,255,255,.78) inset,0 14px 40px rgba(0,0,0,.2),0 3px 10px rgba(0,0,0,.1);color:var(--ui-text);font-family:var(--ui-font)}:root[data-skin-ui=glass] .mi:hover{background:var(--ui-accent);color:#fff}:root[data-skin-ui=glass] .msep{background:rgba(0,0,0,.1)}:root[data-skin-ui=glass] .mi-accel{color:inherit}:root[data-skin-ui=doodle] .menu{background:#fffdf4;border:2.5px solid var(--c-line);border-radius:14px 8px 14px 8px/8px 14px 8px 14px;box-shadow:4px 4px 0 var(--c-line);color:var(--ui-text);font-family:var(--c-font)}:root[data-skin-ui=doodle] .mi{font-weight:700;border-radius:8px 4px 8px 4px/4px 8px 4px 8px}:root[data-skin-ui=doodle] .mi:hover{background:var(--c-yellow);color:var(--ui-text)}:root[data-skin-ui=doodle] .msep{height:2.5px;margin:4px 8px;background:var(--c-line);background-image:repeating-linear-gradient(to right,var(--c-line) 0 6px,transparent 6px 12px)}
+/* ---------------------------------------------------------------------------
+ * menu-themes.css — 右键菜单的两套视觉语言
+ *
+ *   [data-skin-ui="glass"]  B 液态玻璃（macOS Liquid Glass）
+ *   [data-skin-ui="doodle"] C 卡通涂鸦（手绘涂鸦本）
+ *
+ * 跟设置页、皮肤编辑器用同一套变量（assets/ui-theme-vars.css）。
+ *
+ * ⚠️ 这份文件是**手写**的 —— 脚本按大括号深度加前缀会把块内声明也加前缀，
+ *   CSS 直接坏掉。以后要改主题，直接改这里。
+ * ------------------------------------------------------------------------- */
+
+/* ===========================================================================
+   B 液态玻璃
+   =========================================================================== */
+:root[data-skin-ui="glass"] .menu {
+  background: rgba(255, 255, 255, .62);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, .78);
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, .78) inset,
+    0 14px 40px rgba(0, 0, 0, .20),
+    0 3px 10px rgba(0, 0, 0, .10);
+  color: var(--ui-text);
+  font-family: var(--ui-font);
+}
+:root[data-skin-ui="glass"] .mi:hover {
+  background: var(--ui-accent);
+  color: #fff;
+}
+:root[data-skin-ui="glass"] .msep { background: rgba(0, 0, 0, .10); }
+
+/* ===========================================================================
+   C 卡通涂鸦
+   =========================================================================== */
+:root[data-skin-ui="glass"] .mi-accel { color: inherit; }
+
+:root[data-skin-ui="doodle"] .menu {
+  background: #fffdf4;
+  border: 2.5px solid var(--c-line);
+  border-radius: 14px 8px 14px 8px / 8px 14px 8px 14px;
+  box-shadow: 4px 4px 0 var(--c-line);
+  color: var(--ui-text);
+  font-family: var(--c-font);
+}
+:root[data-skin-ui="doodle"] .mi {
+  font-weight: 700;
+  border-radius: 8px 4px 8px 4px / 4px 8px 4px 8px;
+}
+:root[data-skin-ui="doodle"] .mi:hover {
+  background: var(--c-yellow);
+  color: var(--ui-text);
+}
+:root[data-skin-ui="doodle"] .msep {
+  height: 2.5px;
+  margin: 4px 8px;
+  background: var(--c-line);
+  /* 涂鸦本的手绘感：虚线分隔 */
+  background-image: repeating-linear-gradient(
+    to right, var(--c-line) 0 6px, transparent 6px 12px
+  );
+}

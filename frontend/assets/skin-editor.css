@@ -1,1 +1,662 @@
-.sk-editor{display:flex;flex-direction:column;gap:14px;flex:1 1 auto;min-height:0;font:14px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color-scheme:light}.sk-editor *{box-sizing:border-box}.sk-editor [hidden]{display:none!important}.sk-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.sk-brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1}.sk-brandmark{flex:none;line-height:1}.sk-namewrap{min-width:0;flex:1;max-width:320px}.sk-name{font:inherit;width:100%;padding:8px 12px;border-radius:10px;color:inherit}.sk-res{color:inherit}.sk-dirty{font-size:12px;font-weight:600;padding:3px 9px;border-radius:999px;flex:none}.sk-barbtns{display:flex;gap:8px;margin-left:auto;flex:none}.sk-uiswitch{display:flex;gap:2px;flex:none;padding:2px;border-radius:10px}.sk-uibtn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:8px;background:0 0;color:inherit;cursor:pointer;opacity:.45;transition:opacity .15s ease,background-color .15s ease}.sk-uibtn:hover{opacity:.8}.sk-uibtn:focus-visible{outline:2px solid currentColor;outline-offset:1px}.sk-uibtn[aria-pressed=true]{opacity:1}.sk-uibtn .sk-ico{width:17px;height:17px}.sk-btn{font:600 13px/1 system-ui,sans-serif;padding:9px 14px;border-radius:10px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;border:none;transition:background .12s,color .12s,opacity .12s,transform .08s}.sk-btn:active{transform:translateY(1px)}.sk-btn:focus-visible{outline:2px solid currentColor;outline-offset:2px}.sk-btn.primary{font-weight:700}.sk-mini{font:600 12px/1 system-ui,sans-serif;padding:6px 10px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;border:none;transition:background .12s,color .12s}.sk-mini:focus-visible{outline:2px solid currentColor;outline-offset:2px}.sk-ico{display:inline-flex;width:16px;height:16px;flex:none}.sk-ico svg{width:100%;height:100%;display:block}.sk-body{display:grid;grid-template-columns:240px minmax(0,1fr) 450px;gap:14px;align-items:stretch;grid-template-rows:minmax(min-content,1fr) auto;min-height:0;flex:1 1 auto}@media (max-width:980px){.sk-body{grid-template-columns:1fr;grid-template-rows:auto}.sk-mid{flex:none}.sk-stagecard{flex:none}.sk-stage{flex:none;height:320px;min-height:320px}}.sk-col{min-width:0}.sk-left,.sk-mid,.sk-right,.sk-shapebar{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}.sk-left>.sk-panel,.sk-right>.sk-panel{flex:1}.sk-shapebar{grid-column:1/-1;gap:8px}.sk-stagecard{display:flex;flex-direction:column;gap:10px;align-items:center;flex:1;min-height:0;justify-content:center;position:relative}.sk-stage{position:relative;width:100%;flex:1 1 auto;min-height:180px;margin:0 auto;border-radius:16px;overflow:hidden}.sk-stage canvas{position:absolute;inset:0;display:block;width:100%;height:100%}.sk-stage .zzz{position:absolute;pointer-events:none;display:none;font-family:ui-rounded,"PingFang SC",sans-serif;font-weight:700;color:#17171b;z-index:3}.sk-stagetools{display:flex;align-items:center;gap:10px;position:absolute;bottom:10px;left:10px}.sk-stagehint{font-size:13px;font-weight:600}.sk-stage-draggable{cursor:grab;touch-action:none}.sk-stage-draggable:active{cursor:grabbing}.sk-stage>*{pointer-events:none}.sk-panel{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:12px}.sk-h{font-size:13px;font-weight:700;margin:0;letter-spacing:.02em}.sk-h-gap{margin-top:4px}.sk-colors{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}.sk-colorrow{display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;padding:3px 1px;border-radius:8px;transition:background .12s}.sk-colorrow:hover{background:rgba(127,127,127,.09)}.sk-colorname{font-size:10px;text-align:center;line-height:1.2}.sk-swatch{width:100%;height:24px;flex:none;padding:0;border:none;border-radius:6px;background:0 0;cursor:pointer}.sk-swatch-sm{width:28px;height:22px}.sk-swatch::-webkit-color-swatch-wrapper{padding:0}.sk-swatch::-webkit-color-swatch{border:none;border-radius:5px}.sk-resrow{display:flex;align-items:center;gap:8px;flex:none}.sk-res{font:inherit;font-size:12px;color:inherit;padding:5px 8px;border-radius:8px;border:none}.sk-shapehead{display:flex;align-items:center;justify-content:space-between;gap:10px}.sk-shapegroups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 16px;align-items:start}.sk-shapecol{display:flex;flex-direction:column;gap:8px;min-width:0}.sk-shapegroup{border-radius:10px;overflow:hidden}.sk-shapeghead{display:flex;align-items:center;gap:8px;font:700 12px/1 system-ui,sans-serif;padding:8px}.sk-shapegname{flex:1;text-align:left}.sk-shapebody{display:grid;grid-template-columns:minmax(0,1fr);gap:1px}.sk-shaperow{display:grid;grid-template-columns:62px 1fr 34px;align-items:center;gap:8px;padding:2px 10px 2px 12px}.sk-shapeLabel{font-size:12px}.sk-shapeRange{width:100%}.sk-val{font-size:12px;text-align:right;font-variant-numeric:tabular-nums;opacity:.75}.sk-slotrow{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}.sk-slot{display:flex;flex-direction:column;align-items:center;gap:2px;padding:2px;border-radius:10px;cursor:pointer;border:none;background:0 0;transition:background .12s,box-shadow .12s}.sk-slot:focus-visible{outline:2px solid currentColor;outline-offset:-2px}.sk-slothumb{width:100%;aspect-ratio:1;border-radius:9px;background-size:cover;background-position:center;background-color:rgba(127,127,127,.13);display:block}.sk-slotname{font-size:10px}.sk-paintrow{display:grid;grid-template-columns:223px minmax(0,1fr);gap:12px;align-items:start}.sk-paintside{display:flex;flex-direction:column;gap:8px}.sk-canvaswrap{border-radius:12px;overflow:hidden;line-height:0;width:100%;position:relative}.sk-canvas{display:block;width:100%;height:auto;aspect-ratio:1;cursor:crosshair;touch-action:none}.sk-brushcursor{position:absolute;left:0;top:0;transform:translate(-50%,-50%);border-radius:50%;border:1.5px solid #e05a4a;background:0 0;pointer-events:none;z-index:2;box-shadow:0 0 0 1px rgba(255,255,255,.55)}.sk-brushcursor-fill{background:rgba(255,255,255,.22)}.sk-toolrow{display:flex;gap:4px}.sk-tool{flex:1;min-width:0;font:600 11px/1 system-ui,sans-serif;padding:7px 2px;border-radius:9px;cursor:pointer;border:none;background:0 0;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:background .12s,color .12s}.sk-tool:focus-visible{outline:2px solid currentColor;outline-offset:-2px}.sk-optrow{display:flex;align-items:center;gap:6px}.sk-size{flex:1;min-width:50px}.sk-actrow{display:flex;gap:6px}.sk-actrow .sk-mini{flex:1;justify-content:center;white-space:nowrap;min-width:0}.sk-baselist{display:flex;flex-direction:column;gap:2px;max-height:190px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}.sk-basegroup{position:sticky;top:0;z-index:1;font-size:11px;font-weight:700;letter-spacing:.04em;margin:8px 0 2px;padding:4px 6px;border-radius:5px}.sk-basebtn{display:flex;align-items:center;gap:9px;font:600 13px/1.3 system-ui,sans-serif;padding:7px 10px;border-radius:9px;cursor:pointer;text-align:left;border:none;background:0 0;width:100%;transition:background .12s,color .12s}.sk-basebtn:focus-visible{outline:2px solid currentColor;outline-offset:-2px}.sk-basebtn .sw{width:15px;height:15px;flex:none;border-radius:5px;border:1.5px solid currentColor}.sk-basename{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sk-label{font-size:12px;font-weight:600;opacity:.8}.sk-hint{font-size:12px;margin:0;line-height:1.55;opacity:.68}
+/* ---------------------------------------------------------------------------
+ * editor-core.css — 结构层（所有主题共用）
+ *
+ * 这一层只管**布局与结构**，不碰颜色、字体、圆角、阴影。
+ * 具体长什么样由主题层（theme-*.css）决定。
+ *
+ * 为什么要拆成两层：
+ *   4 套主题的结构完全一样（否则对比的就不是主题而是布局了），
+ *   拆开之后换主题只换变量，结构改动只改一处。
+ * ------------------------------------------------------------------------- */
+
+/* ---------- 根容器 ---------- */
+.sk-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  /* ⚠️ flex:1 + min-height:0 —— 撑满宿主给的剩余高度，且**允许收缩**。
+     弹性/网格子项默认 min-height:auto（= 内容高度下限），不给 min-height:0
+     的话，内容多高它就多高，父给的「剩余空间」根本管不住它。 */
+  flex: 1 1 auto;
+  min-height: 0;
+  font: 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  /* ⚠️ 必须显式锁死 color-scheme: light。
+     Chromium 的表单控件（input/select/textarea）默认跟着**操作系统**走：
+     系统是暗色模式时，UA 的 fieldtext 文字色就是白色。
+     编辑器的输入框底色是浅色玻璃/白纸 —— 白字配浅底，直接看不清。
+     锁成 light 之后控件文字色恒为黑，再由主题层接管。 */
+  color-scheme: light;
+}
+.sk-editor * { box-sizing: border-box; }
+.sk-editor [hidden] { display: none !important; }
+
+/* ---------- 顶栏 ---------- */
+.sk-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sk-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.sk-brandmark { flex: none; line-height: 1; }
+.sk-namewrap { min-width: 0; flex: 1; max-width: 320px; }
+.sk-name {
+  font: inherit;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  /* ⚠️ 显式 inherit —— input 不会自动继承父级文字色。
+     不写这一句，系统暗色模式下输入框会是白字配浅底。 */
+  color: inherit;
+}
+/* 下拉框同理 */
+.sk-res { color: inherit; }
+.sk-dirty {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  flex: none;
+}
+.sk-barbtns { display: flex; gap: 8px; margin-left: auto; flex: none; }
+
+/* ---------- 界面风格切换 ----------
+   位置在皮肤名右边。它不是高频操作，所以：
+   - 尺寸压到最小（两个 30px 的方钮）
+   - 视觉上退到背景里，只有「当前选中那个」有一点存在感
+   - 真正的外观（边框/底色/圆角）交给主题层 —— 这里只定尺寸和排布 */
+.sk-uiswitch {
+  display: flex;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border-radius: 10px;
+}
+.sk-uibtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: .45;
+  transition: opacity .15s ease, background-color .15s ease;
+}
+.sk-uibtn:hover { opacity: .8; }
+.sk-uibtn:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.sk-uibtn[aria-pressed="true"] { opacity: 1; }
+.sk-uibtn .sk-ico { width: 17px; height: 17px; }
+
+/* ---------- 按钮 ---------- */
+.sk-btn {
+  font: 600 13px/1 system-ui, sans-serif;
+  padding: 9px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  transition: background .12s, color .12s, opacity .12s, transform .08s;
+}
+.sk-btn:active { transform: translateY(1px); }
+.sk-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.sk-btn.primary { font-weight: 700; }
+.sk-btn.danger { }
+.sk-btn.danger.armed { }
+
+.sk-mini {
+  font: 600 12px/1 system-ui, sans-serif;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  transition: background .12s, color .12s;
+}
+.sk-mini:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* ---------- 图标 ---------- */
+.sk-ico { display: inline-flex; width: 16px; height: 16px; flex: none; }
+.sk-ico svg { width: 100%; height: 100%; display: block; }
+
+/* ---------- 主体布局：三栏 + 底部横跨的体型 ----------
+   ⚠️ 这一版经历了两轮反复，记下来免得又走回头路：
+
+   v1 三栏       底子+配色+体型 | 预览 | 花纹
+   v2 两栏+Tab   预览(300px) | 属性栏(Tab 切换)
+   v3 三栏+底栏  底子+配色 | 预览 | 花纹  /  底部：体型   ← 当前
+
+   v2 看着清爽，但用户反馈**一个屏显示不完整**。
+   Tab 的问题不是「省地方」，而是把「同时需要看到的东西」强行拆开：
+   选底子时看不到配色结果，调花纹时看不到体型变化，
+   每切一次 Tab 都要重新建立上下文。
+
+   v3 回到 v1 的骨架，但重排并做两处关键改进：
+   1. **去掉 Tab**，四块内容同时在场
+   2. **体型挪到底部横跨整宽** —— 19 个滑杆在窄栏里永远要滚，
+      横过来之后分组折叠 + 组内多列并排，一屏装得下
+
+   配比：左 250px（底子+配色） / 中 1fr（预览） / 右 340px（花纹）
+   花纹栏给 340px —— 试过 300px，工具行「画笔/填充/擦除」会被切掉半截。
+   340px 才是能完整放下「180px 画布 + 三颗工具钮」的最小宽度。 */
+.sk-body {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 450px;
+  gap: 14px;
+  /* ⚠️ stretch 而不是 start —— 三栏（基础皮肤 / 实时预览 / 花纹）
+     要**高度齐平**，底边在同一条线上。
+     start 会让每栏按内容各自收缩，三个卡片高矮不齐，
+     看起来像没对齐。stretch 让三栏等高，多出来的空间由卡片内部消化。 */
+  align-items: stretch;
+  /* ⚠️⚠️ 网格行必须是 `minmax(min-content, 1fr)`，不能是 auto 也不能是
+   *   `minmax(0, 1fr)`。
+   *
+   *   · `auto`（旧写法）：行高 = 内容的最小高度。预览区的内容就是那只 3D 猫的
+   *     canvas，它的高度是「CSS 高 × dpr」（three.js 的 setSize 写的），
+   *     在 dpr>1 的屏幕上明显超过显示高度 → 行被撑开 → 整个编辑器变高
+   *     → 窗口缩小时**高度收不回来**（正是用户说的「拖小后高度变高了」）。
+   *     ⚠️ 现在 canvas 已经绝对定位、不再参与布局，所以「auto」的地板
+   *       已经不来自 canvas 了 —— 但为了明确，仍然显式写成 min-content。
+   *
+   *   · `minmax(0, 1fr)`：下限钉死为 0，行只按可用空间分。
+   *     窗口够大时没问题；但窗口**小**于内容时，行会被压到 0，
+   *     左栏的卡片被挤扁、内容溢出且**不出现滚动条**（用户会以为坏了）。
+   *
+   *   · `minmax(min-content, 1fr)`（现在用的）：
+   *     下限 = 内容真正需要的最小高度（不再有 canvas 的 runaway 地板），
+   *     上限 = 剩余空间。窗口够大 → 舞台撑满（v6 的设计意图）；
+   *     窗口不够大 → 保住内容最小高度并让外层出现滚动条（老行为）。
+   */
+  grid-template-rows: minmax(min-content, 1fr) auto;
+  min-height: 0;
+  /* ⚠️ flex:1 + min-height:0 —— .sk-body 是 .sk-editor（flex column）的子项。
+     不给 flex:1，它的高度就还是「内容决定」（flex:0 1 auto），
+     网格里的 `1fr` 就没有确定的可用空间可分 → 舞台塌成 0 高。
+     给它 flex:1 + min-height:0，网格才有确定高度，1fr 才有意义。 */
+  flex: 1 1 auto;
+}
+@media (max-width: 980px) {
+  .sk-body {
+    grid-template-columns: 1fr;
+    /* ⚠️ 单列时**不能**再有 1fr 行 —— 四块内容各占一行，
+       1fr 那一行会被挤成 0 高（实测舞台塌成 2px）。
+       单列下高度本来就该由内容决定。 */
+    grid-template-rows: auto;
+  }
+  /* ⚠️ 单列下 .sk-body 不再 flex:1 撑满（它要跟着内容长），
+     所以舞台得自己有个确定高度 —— 否则 flex 链上没人给它高度，
+     它就塌成一条缝，猫看不见了。 */
+  .sk-mid { flex: none; }
+  .sk-stagecard { flex: none; }
+  .sk-stage {
+    flex: none;
+    /* 舞台给个固定的观察高度：够看猫，又不至于让页面长得离谱。 */
+    height: 320px;
+    min-height: 320px;
+  }
+}
+.sk-col { min-width: 0; }
+
+/* 每一栏内部竖向堆叠，块与块之间留白 */
+.sk-left, .sk-right, .sk-mid, .sk-shapebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  /* ⚠️ min-height:0 —— 允许这一栏在网格行变矮时收缩。
+     默认 min-height:auto 会把内容高度当下限，网格行就压不下去。 */
+  min-height: 0;
+}
+/* ⚠️ 三栏齐平的关键：
+   每一栏都只有**一张卡**（左=基础皮肤+配色，右=花纹），
+   让这张卡撑满栏高（flex: 1），三栏的底边就落在同一条线上。
+   中栏没有卡，舞台靠 .sk-stagecard 自己的高度对齐。 */
+.sk-left > .sk-panel,
+.sk-right > .sk-panel {
+  flex: 1;
+}
+
+/* 底部体型栏横跨三列 */
+.sk-shapebar {
+  grid-column: 1 / -1;
+  /* 体型栏内部间距比通用 12px 稍紧 —— 「一屏装下」是硬约束。
+     doodle 主题的粗描边按钮比 glass 高 3px，
+     12px 的间隙会把整栏推过视口底线（实测超出 5px）。
+     收到 8px 两套主题都能装下，且视觉上仍然宽松。 */
+  gap: 8px;
+}
+
+/* ---------- 预览舞台 ----------
+   ⚠️ 预览区**不套带边框的卡片**，直接是舞台本身。
+   套一层 .sk-panel 会多出两层边框（卡片边 + 画布边），
+   看起来像画布被框在盒子里 —— 用户明确要求去掉这个容器。
+
+   但「三栏齐平」又要求底边在同一条线上。解法：
+   .sk-stagecard 用 flex 让舞台**垂直居中**在等高的栏里，
+   这样舞台的视觉重心和两侧卡片对齐（卡片有 12px 内边距，
+   舞台居中后底边正好落在卡片内容区的底边附近）。 */
+.sk-stagecard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  /* 撑满栏高，舞台在剩余空间里垂直居中 */
+  flex: 1;
+  /* ⚠️ min-height:0 —— 允许这一栏在网格行变矮时收缩，
+     否则里面那块「min-content」高的画布会把行重新顶开。 */
+  min-height: 0;
+  justify-content: center;
+  /* 工具条绝对定位在卡片左下角（用户改动） */
+  position: relative;
+}
+.sk-stage {
+  position: relative;
+  width: 100%;
+  /* ⚠️ flex:1 + min-height —— 舞台要吃满卡片给它的空间。
+     min-height 是**地板**：窗口不够高时，舞台至少保留这么高，
+     多出来的内容让外层滚动，而不是把舞台压成一条缝。
+     ⚠️ 不能写 min-height:0 —— 那会让窗口一矮，舞台就塌成 0 高，
+       猫直接看不见（实测 dpr=2 单列时舞台塌成 2px）。 */
+  flex: 1 1 auto;
+  min-height: 180px;
+  margin: 0 auto;
+  border-radius: 16px;
+  overflow: hidden;
+}
+/* ⚠️⚠️ canvas **必须绝对定位** —— 这条是「窗口高度自适应」的关键。
+ *
+ *   背景：canvas 有两个尺寸。
+ *     - 显示尺寸（CSS 盒）—— 由 CSS 决定，width/height:100%。
+ *     - 固有尺寸（canvas.width/height 属性）—— 由 three.js 的
+ *       renderer.setSize(w, h, false) 写入 = **CSS 尺寸 × devicePixelRatio**。
+ *
+ *   如果 canvas 留在文档流里，父级的**最小内容高度**就等于 canvas 的固有高度
+ *   （÷ dpr）。于是形成一条反馈回路：
+ *     舞台高 H  →  canvas 固有高 = H×dpr  →  行高下限 = H×dpr
+ *     → 舞台高变成 H×dpr  →  canvas 固有高变成 H×dpr²  →  ……
+ *   dpr=1 时这条回路收敛（实测正常），但 dpr=2 时会**发散**：
+ *     实测文档高 1679 而视口只有 471（见 _t/probe-dpr.js）。
+ *
+ *   更要命的是它还是个**地板**：窗口缩小时，canvas 固有尺寸不会跟着缩，
+ *   行高下限还是那个大值 → 窗口缩了内容却缩不回来，
+ *   正是用户说的「窗口手动拖小后内容高度无法自适应，高度变高了」。
+ *
+ *   绝对定位让 canvas **完全不参与布局**（不贡献任何高度），
+ *   舞台高度就只由「视口 → 弹性链 → 网格行」这条确定链决定，
+ *   拖大拖小都严格等于可用空间，绝不发散、也绝不残留。
+ */
+.sk-stage canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+/* 睡着时的「Zzz」是 cat.js 往舞台里塞的绝对定位元素。
+   编辑器这边没有 pet.html 那套 .zzz 样式，得自己补一条 ——
+   否则它是普通块级元素，会给舞台凭空加一段高度。 */
+.sk-stage .zzz {
+  position: absolute;
+  pointer-events: none;
+  display: none;
+  font-family: ui-rounded, "PingFang SC", sans-serif;
+  font-weight: 700;
+  color: #17171b;
+  z-index: 3;
+}
+.sk-stagetools { display: flex; align-items: center; gap: 10px; position: absolute; bottom: 10px; left: 10px; }
+.sk-stagehint { font-size: 13px; font-weight: 600; }
+
+/* ⚠️ 可拖动旋转的舞台。
+   光标用 grab / grabbing —— 用户一眼就知道「这里能拖着转」。
+   touch-action:none 是必须的：否则在触摸屏上拖动会变成**滚动页面**，
+   猫转不起来（pointermove 被浏览器拿去滚动了）。 */
+.sk-stage-draggable {
+  cursor: grab;
+  touch-action: none;
+}
+.sk-stage-draggable:active { cursor: grabbing; }
+/* ⚠️ 舞台上所有子元素都不吃指针事件 ——
+   指针事件必须落在 .sk-stage 本身，拖动才可靠
+   （落在 .zzz 上会让 pointermove 断掉，猫转一半就卡住）。 */
+.sk-stage > * { pointer-events: none; }
+
+/* ---------- 区块卡片 ---------- */
+/* 每块内容是一张独立的卡片。
+   旧版 Tab 架构下这些卡片会连成一栏，现在每块独立成卡，
+   边界清楚，用户一眼知道「配色」和「底子」是两个独立的东西。 */
+.sk-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+}
+/* 小标题：区块名 */
+.sk-h {
+  font-size: 13px;
+  font-weight: 700;
+  margin: 0;
+  letter-spacing: .02em;
+}
+/* 同一张卡里的第二个小标题（「配色」跟在「基础皮肤」后面） */
+.sk-h-gap { margin-top: 4px; }
+
+/* ---------- 配色 ---------- */
+/* 7 项排成**一行**（用户要求）。
+   左栏 250px，7 列每列约 30px —— 正好放得下 26px 的色板，
+   文字缩到 10px（「毛色」「斑块」「描边」这种两字标签能放下）。 */
+.sk-colors {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.sk-colorrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  padding: 3px 1px;
+  border-radius: 8px;
+  transition: background .12s;
+}
+.sk-colorrow:hover { background: rgba(127, 127, 127, .09); }
+.sk-colorname { font-size: 10px; text-align: center; line-height: 1.2; }
+.sk-swatch {
+  width: 100%;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+.sk-swatch-sm { width: 28px; height: 22px; }
+.sk-swatch::-webkit-color-swatch-wrapper { padding: 0; }
+.sk-swatch::-webkit-color-swatch { border: none; border-radius: 5px; }
+/* 纹理精度：顶栏的低频设置 */
+.sk-resrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.sk-res {
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: none;
+}
+
+/* ---------- 体型（分组折叠） ---------- */
+/* 标题行：左边「体型」，右边「全部恢复默认」。 */
+.sk-shapehead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+/* 7 个分组排成**4 列 × 2 行**，全部展开（按用户截图）。
+   体型栏横跨整宽（约 1140px），4 列每列约 275px。
+   每组内部参数**单列**（用户要求）—— 一组 1-4 个滑杆竖排，
+   标签、滑杆、数值三者对齐，读起来是一条一条的。
+
+   ⚠️ 列高不均衡是 grid auto-placement 的固有毛病：
+   分组按顺序填格子，「头部(4)+腿脚(3)」会落到同一列，
+   那列就有 7 个滑杆，比别的列高出一大截，整块跟着长高。
+
+   这里改成「每列一个 flex 竖列容器」：
+   .sk-shapegroups 是 4 列网格，但每个格子里放的是**一整列**
+   （.sk-shapecol，flex 竖排），组在列内依次堆叠。
+   行数恒为 1，高度 = 最高列的滑杆数。
+
+   ⚠️ 不能用 grid 的 gridColumn 直接指定列位：
+   「指定列 + 自动行」的放置算法会把光标前推，
+   body/leg/tail 会被甩到第 3、4 行，整块反而从 2 行变成 4 行
+   （实测 459px，比 auto-placement 的 315px 还糟）。 */
+.sk-shapegroups {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 16px;
+  align-items: start;
+}
+/* 一列 = 一个 flex 竖列容器，组在列内依次堆叠 */
+.sk-shapecol {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+/* 分组卡片 —— 上下两组之间留白，视觉上分成两张卡 */
+.sk-shapegroup {
+  border-radius: 10px;
+  overflow: hidden;
+}
+/* 分组名现在是纯标题，不再是可点的折叠按钮 */
+.sk-shapeghead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 12px/1 system-ui, sans-serif;
+  padding: 8px;
+}
+.sk-shapegname { flex: 1; text-align: left; }
+/* 滑杆**单列**排布 */
+.sk-shapebody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+.sk-shaperow {
+  display: grid;
+  grid-template-columns: 62px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 2px 12px;
+}
+.sk-shapeLabel { font-size: 12px; }
+.sk-shapeRange { width: 100%; }
+.sk-val {
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: .75;
+}
+
+/* ---------- 花纹 ---------- */
+/* 7 个部位排成**一行**，用小圆角缩略图。
+   ⚠️ 之前试过 4 列两行（每列 66px，缩略图太大）——
+   7 个部位横向各占 ~38px，缩略图 34px 一样能认出是身体/头/腿。
+   一行的好处：只占 1 行高度，右栏省下 40px。 */
+.sk-slotrow {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+.sk-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  transition: background .12s, box-shadow .12s;
+}
+.sk-slot:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.sk-slothumb {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  background-size: cover;
+  background-position: center;
+  background-color: rgba(127, 127, 127, .13);
+  display: block;
+}
+.sk-slotname { font-size: 10px; }
+
+/* 画布和工具**左右并排**，画布缩到 180px。
+   ⚠️ 之前试过两种都不行：
+   - 上下堆叠（画布 256px）→ 花纹栏 670px，整体溢出 299px
+   - 左右并排 + 画布 256px → 工具被挤出栏外，看不见
+   现在画布 180px 正好是「看得清纹理 + 挤得出工具」的平衡点。 */
+.sk-paintrow {
+  display: grid;
+  grid-template-columns: 223px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.sk-paintside {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sk-canvaswrap {
+  border-radius: 12px;
+  overflow: hidden;
+  line-height: 0;
+  width: 100%;
+  /* ⚠️ position:relative —— 笔刷光标圈要相对它定位。 */
+  position: relative;
+}
+.sk-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* ---------- 笔刷光标 ----------
+   跟着鼠标走的那个圈，圈的大小 = 这一笔实际会画多大（屏幕像素）。
+   ⚠️ 它是**绝对定位**在 .sk-canvaswrap 上的（wrap 有 position:relative），
+      所以坐标是相对 wrap 的 —— 跟 canvas 的左边缘对齐。 */
+.sk-brushcursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  /* 中心对准鼠标 —— 鼠标在圈的正中间，跟 PS 一致 */
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1.5px solid #e05a4a;
+  background: transparent;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .55);
+}
+/* 笔很粗时圈会盖住画布中央 → 给一点半透明填充，
+   让用户既看得到圈的大小，也看得清底下的花纹。 */
+.sk-brushcursor-fill {
+  background: rgba(255, 255, 255, .22);
+}
+
+/* 工具行：三颗钮横排。
+   ⚠️ 「画笔/填充/擦除」每个带图标+文字，横向排要 ~90px 一颗，
+   右边只剩 110px 放不下三颗 —— 之前试过 300px 栏就被切掉半截。
+   现在栏宽 340px，画布 180px + 间隙 12px → 工具列剩 148px，
+   三颗各 46px，图标在上文字在下才放得下。 */
+.sk-toolrow { display: flex; gap: 4px; }
+.sk-tool {
+  flex: 1;
+  min-width: 0;
+  font: 600 11px/1 system-ui, sans-serif;
+  padding: 7px 2px;
+  border-radius: 9px;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  transition: background .12s, color .12s;
+}
+.sk-tool:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
+.sk-optrow { display: flex; align-items: center; gap: 6px; }
+.sk-size { flex: 1; min-width: 50px; }
+.sk-actrow { display: flex; gap: 6px; }
+/* ⚠️ 「清空笔迹」四个字在 148px 的工具列里放不下，
+   会折成两行把按钮撑高。缩成「清空」两个字就一行了。 */
+.sk-actrow .sk-mini { flex: 1; justify-content: center; white-space: nowrap; min-width: 0; }
+
+/* ---------- 底子 ---------- */
+/* 底子（基础皮肤）**单列竖排**。
+   左栏只有 250px，多列平铺的话每列太窄，名字会被截断成「叽吧…」。
+   竖排 10 件 = 10 行 ≈ 300px，加上配色刚好在左栏一屏内。 */
+/* 左栏是全窗最高的一列。
+   ⚠️ 高度必须是**行高的整数倍**，否则底部会露出半行被裁掉
+   （截图里「狸花猫」下面露出半截，看着像渲染坏了）。
+   每行 = 7px padding×2 + 13px×1.3 行高 ≈ 31px，146→155（5 行）刚好。
+   5 件可见，内建 10 件 + 我的皮肤分组，滚一下就到。 */
+.sk-baselist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+.sk-basegroup {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  margin: 8px 0 2px;
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+.sk-basebtn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 13px/1.3 system-ui, sans-serif;
+  padding: 7px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  text-align: left;
+  border: none;
+  background: transparent;
+  width: 100%;
+  transition: background .12s, color .12s;
+}
+.sk-basebtn:hover { }
+.sk-basebtn:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.sk-basebtn .sw {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border-radius: 5px;
+  border: 1.5px solid currentColor;
+}
+.sk-basename {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 文本 ---------- */
+.sk-label { font-size: 12px; font-weight: 600; opacity: .8; }
+.sk-hint { font-size: 12px; margin: 0; line-height: 1.55; opacity: .68; }

@@ -1,1 +1,131 @@
-.settings-root{display:flex;flex-direction:column;gap:14px;color-scheme:light}.settings-root *{box-sizing:border-box}.settings-root [hidden]{display:none!important}.head{display:flex;align-items:center;gap:13px}.head .logo{width:52px;height:52px;flex:none}.head .txt{min-width:0}.head h1{font-size:19px;margin:0 0 2px}.head .sub{margin:0;font-size:13px}.group{border-top:1px solid;padding:12px 0}.group h2{font-size:14px;margin:0 0 8px}label.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 0}label.row>span:first-child{flex:1}label.row.sub{padding-left:16px;margin:-2px 0 2px}label.row.sub span:first-child{font-size:13px}input[type=checkbox]{width:17px;height:17px;flex:none}select{font:inherit;padding:5px 8px;border:1.5px solid;border-radius:8px}input[type=range]{width:150px;flex:none}.val{font-variant-numeric:tabular-nums;min-width:42px;text-align:right}input[type=color]{width:46px;height:26px;flex:none;padding:0;border:1.5px solid;border-radius:7px;background:0 0;cursor:pointer}input[type=color]::-webkit-color-swatch-wrapper{padding:2px}input[type=color]::-webkit-color-swatch{border:none;border-radius:4px}.actions{display:flex;gap:10px;margin-top:18px}button{font:600 14px system-ui,sans-serif;padding:8px 16px;border:2px solid;border-radius:10px;background:#fff;cursor:pointer}button:active{transform:translateY(1px)}button:disabled{opacity:.45;cursor:default}#openSkinEditor{font-size:13px;padding:5px 12px}.myskins{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.myskins button{font-size:12px;padding:4px 10px;border-width:1.5px;display:inline-flex;align-items:center;gap:6px}.myskins .sw{width:14px;height:14px;border-radius:4px;border:1.5px solid;display:inline-block;flex:none}.tip{font-size:12px;margin-top:12px}.inputStatus{margin-top:10px;border:1.5px solid;border-radius:10px;padding:9px 12px;font-size:12.5px;line-height:1.55;display:none}.inputStatus.show{display:block}.inputStatus .st-title{font-weight:700;margin-bottom:2px}.inputStatus button{margin-top:8px;font-size:12px;padding:5px 12px}.inputStatus .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}.ui-switch{display:flex;gap:2px;flex:none;padding:2px;border-radius:10px}.ui-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:8px;background:0 0;cursor:pointer;opacity:.45;transition:opacity .15s ease,background-color .15s ease}.ui-btn:hover{opacity:.8}.ui-btn:focus-visible{outline:2px solid currentColor;outline-offset:1px}.ui-btn[aria-pressed=true]{opacity:1}.ui-btn .ico{width:18px;height:18px;display:block}
+/* ---------------------------------------------------------------------------
+ * settings-core.css — 设置窗口的结构层
+ *
+ * 只管布局和排布，不碰颜色、字体、圆角、阴影。
+ * 那些在 settings-themes.css 里，按 [data-skin-ui] 门控。
+ *
+ * 为什么拆成两个文件（跟皮肤编辑器一样的做法）：
+ *   两套主题的结构完全一样 —— 对比的就该是主题，不是布局。
+ *   拆开之后换主题只换主题层，结构改动只动一处。
+ *
+ * ⚠️ 这份文件跟 settings.html 分离，是为了跟皮肤编辑器保持同一套约定：
+ *   核心层 = 结构，主题层 = 视觉。settings-themes.css 是手写的。
+ * ------------------------------------------------------------------------- */
+
+/* ---------- 根容器 ---------- */
+.settings-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  /* ⚠️ 必须显式锁死 color-scheme: light。
+     Chromium 的表单控件（input/select）默认跟着**操作系统**走：
+     系统是暗色模式时，UA 的 fieldtext 文字色就是白色。
+     设置页的输入框底色是浅色 —— 白字配浅底，直接看不清。 */
+  color-scheme: light;
+}
+.settings-root * { box-sizing: border-box; }
+.settings-root [hidden] { display: none !important; }
+
+/* ---------- 头部：logo + 标题 ---------- */
+.head { display: flex; align-items: center; gap: 13px; }
+.head .logo { width: 52px; height: 52px; flex: none; }
+.head .txt { min-width: 0; }
+.head h1 { font-size: 19px; margin: 0 0 2px; }
+.head .sub { margin: 0; font-size: 13px; }
+
+/* ---------- 分组 ---------- */
+.group { border-top: 1px solid; padding: 12px 0; }
+.group h2 { font-size: 14px; margin: 0 0 8px; }
+
+/* ---------- 行 ---------- */
+label.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+}
+/* ⚠️ 必须只作用于**第一个** span。
+   写成 `label.row span` 会把行尾所有的 span 都撑开 ——
+   包括界面风格切换器（.ui-switch），结果那个小按钮组被拉成整行宽。 */
+label.row > span:first-child { flex: 1; }
+
+/* 子控件行（跟着上面那个开关走的）：缩进一点、字号小一点，
+   视觉上明确它是上一行的从属项而不是并列项。 */
+label.row.sub { padding-left: 16px; margin: -2px 0 2px; }
+label.row.sub span:first-child { font-size: 13px; }
+
+/* ---------- 控件 ---------- */
+input[type="checkbox"] { width: 17px; height: 17px; flex: none; }
+select { font: inherit; padding: 5px 8px; border: 1.5px solid; border-radius: 8px; }
+input[type="range"] { width: 150px; flex: none; }
+.val { font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
+
+/* ---------- 桌具取色器 ----------
+   原生 <input type="color">。Chromium 在 Windows 上画成一个小方块，
+   点开是系统自带的取色面板 —— 不用自己再造一个控件。
+   尺寸给足（46×26），不然在高分屏上只有指甲盖那么大。 */
+input[type="color"] {
+  width: 46px; height: 26px; flex: none; padding: 0;
+  border: 1.5px solid; border-radius: 7px;
+  background: none; cursor: pointer;
+}
+/* 内层那个色块要贴住边框，不然四周会露出一圈白。 */
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
+input[type="color"]::-webkit-color-swatch { border: none; border-radius: 4px; }
+
+/* ---------- 按钮 ---------- */
+.actions { display: flex; gap: 10px; margin-top: 18px; }
+button { font: 600 14px system-ui, sans-serif; padding: 8px 16px; border: 2px solid;
+  border-radius: 10px; background: #fff; cursor: pointer; }
+button:active { transform: translateY(1px); }
+button:disabled { opacity: .45; cursor: default; }
+
+/* 「编辑皮肤…」按钮跟旁边的下拉框对齐，所以字号小一圈、行高也收一点 */
+#openSkinEditor { font-size: 13px; padding: 5px 12px; }
+
+/* 用户自己的皮肤单独列一排，免得和内置的混在一起分不清。 */
+.myskins { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.myskins button { font-size: 12px; padding: 4px 10px; border-width: 1.5px;
+  display: inline-flex; align-items: center; gap: 6px; }
+.myskins .sw { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid;
+  display: inline-block; flex: none; }
+
+.tip { font-size: 12px; margin-top: 12px; }
+
+/* ---------- 全局输入状态条：只在有问题时出现。 ----------
+   三种状态：ok（正常）/ warn（降级，如 macOS 未授权）/ bad（完全不可用） */
+.inputStatus { margin-top: 10px; border: 1.5px solid; border-radius: 10px;
+  padding: 9px 12px; font-size: 12.5px; line-height: 1.55; display: none; }
+.inputStatus.show { display: block; }
+.inputStatus .st-title { font-weight: 700; margin-bottom: 2px; }
+.inputStatus .st-detail { }
+.inputStatus button { margin-top: 8px; font-size: 12px; padding: 5px 12px; }
+/* 状态条里的小圆点，一眼看出好坏 */
+.inputStatus .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 6px; vertical-align: 1px; }
+
+/* ---------- 界面风格切换 ----------
+   跟皮肤编辑器里的切换器长得一样：两个小按钮并排，
+   按下的那个高亮。放在「外观」分组的最上面 —— 它管的是整页的样子，
+   用户打开设置第一眼就该看到。 */
+.ui-switch { display: flex; gap: 2px; flex: none; padding: 2px; border-radius: 10px; }
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  opacity: .45;
+  transition: opacity .15s ease, background-color .15s ease;
+}
+.ui-btn:hover { opacity: .8; }
+.ui-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.ui-btn[aria-pressed="true"] { opacity: 1; }
+/* 图标：两套风格各一个 */
+.ui-btn .ico { width: 18px; height: 18px; display: block; }

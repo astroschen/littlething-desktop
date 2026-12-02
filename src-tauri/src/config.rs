@@ -118,7 +118,7 @@ pub fn skins_file(app: &AppHandle) -> PathBuf {
 pub fn load_config(app: &AppHandle) -> Config {
     let path = config_file(app);
     if let Ok(text) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<Config>(&text) {
+        if let Some(cfg) = parse_config(&text) {
             return cfg;
         }
     }
@@ -137,7 +137,7 @@ pub fn load_config(app: &AppHandle) -> Config {
                 }
                 let legacy = entry.path().join("pet-config.json");
                 if let Ok(text) = fs::read_to_string(&legacy) {
-                    if let Ok(cfg) = serde_json::from_str::<Config>(&text) {
+                    if let Some(cfg) = parse_config(&text) {
                         save_config(app, &cfg);
                         return cfg;
                     }
@@ -146,6 +146,17 @@ pub fn load_config(app: &AppHandle) -> Config {
         }
     }
     Config::default()
+}
+
+/// 读一份配置文本，逐字段过护栏。
+///
+/// ⚠️ 故意**不**用 `serde_json::from_str::<Config>`：
+///   那是「全有或全无」——一个字段类型不对（比如老版本留下的
+///   `opacity: "0.85"`），整份配置都读不出来，用户所有设置一起丢。
+///   护栏版是一个字段坏、只坏那一个字段。
+fn parse_config(text: &str) -> Option<Config> {
+    let raw: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(crate::sanitize::sanitize_config(&raw))
 }
 
 pub fn save_config(app: &AppHandle, cfg: &Config) {
@@ -195,5 +206,20 @@ pub fn debug_log(message: &str) {
     let path = std::env::temp_dir().join("littlething-pet-debug.log");
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{}", message);
+    }
+    // macOS 上 temp_dir 是 `/var/folders/…/T/` —— 用户根本找不着，
+    // 出了事要让他把日志发出来就难了。
+    // 所以在 `~/Library/Logs/LittleThing/` 再留一份（能找到的固定位置）。
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let dir = std::path::Path::new(&home).join("Library").join("Logs").join("LittleThing");
+            if fs::create_dir_all(&dir).is_ok() {
+                let path = dir.join("littlething-pet-debug.log");
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(f, "{}", message);
+                }
+            }
+        }
     }
 }

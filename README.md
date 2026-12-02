@@ -9,7 +9,7 @@
 它会跟着你的键盘和鼠标转头，会在没人理它的时候自己睡着，
 还会在你敲密码的时候悄悄扭头 —— 装作什么都没看见。
 
-`Windows 10/11` · `macOS 12+` · `Linux（可显示）` · `9 款内建皮肤` · `皮肤编辑器` · `双界面风格` · `输密码自动避让`
+`Windows 10/11` · `macOS 12+` · `Linux（可显示）` · `10 款内建皮肤` · `皮肤编辑器` · `双界面风格` · `输密码自动避让`
 
 [功能](#功能) · [快速开始](#快速开始) · [构建](#构建) · [项目结构](#项目结构) · [自定义皮肤](#自定义皮肤) · [常见问题](#常见问题)
 
@@ -30,8 +30,8 @@
 ## 这是什么
 
 > 轻量级 Windows（Win10/11 & Win7 无效）/ macOS（12+）/ Linux（可显示，键鼠跟随不可用）
-> 透明置顶桌面打字猫咪伴侣（开箱自带 9 款手绘猫咪皮肤：叽吧猫、奶牛猫、橘猫、狸花猫、
-> 三花猫、白猫、蓝灰猫、符文猫、元首猫，支持输密码自动扭头避让防偷窥，
+> 透明置顶桌面打字猫咪伴侣（开箱自带 10 款手绘猫咪皮肤：叽吧猫、奶牛猫、橘猫、狸花猫、
+> 三花猫、白猫、蓝灰猫、符文猫、元首猫、圣诞猫，支持输密码自动扭头避让防偷窥，
 > 并内置完整皮肤编辑器，支持自己动手定制或新增更多猫咪！），
 > 基于 Tauri v2（系统原生全局钩子 + 系统 WebView 里的 three.js WebGL 引擎 + HTML5 Canvas）打造。
 > 单文件便携低耗，开箱即用。
@@ -218,6 +218,7 @@ npm install -g @tauri-apps/cli@^2    # 只需要装一次
 npm run build:win     # Windows：NSIS 安装包（没有 Visual Studio 时自动退成单文件 exe）
 npm run build:mac     # macOS：dmg
 npm run build:linux   # Linux：deb
+npm test              # Rust 单元测试（配置护栏）
 ```
 
 产物落在 `src-tauri/target/release/bundle/`。
@@ -306,12 +307,13 @@ littlething-desktop/
 │       └── demo-themes.css    # 演示窗口主题层
 │
 ├── src-tauri/            # Tauri v2 后端（Rust）：窗口、托盘、IPC、配置、输入钩子
-│   ├── src/*.rs          # 宿主层
+│   ├── src/*.rs          # 宿主层（config.rs 配置 / sanitize.rs 配置护栏 / input.rs 键鼠 …）
 │   ├── tauri_bridge.js   # 给前端用的宿主 API
 │   ├── Entitlements.plist# macOS：WKWebView 要 JIT，必须带这两个权限
 │   └── capabilities/      # 权限声明
-├── build-support/        # Tauri 的 Windows 打包脚本（GNU 工具链）
+├── build-support/        # Tauri 的 Windows 打包脚本（GNU 工具链）+ 测试入口
 │
+├── CLAUDE.md             # 给 AI 协作者看的项目约定（坑都在里面）
 ├── promo/                 # 宣传图（README 里展示的那几张）
 ```
 

@@ -65,15 +65,13 @@
       stWorking: '全局跟随已就绪',
       stWorkingDetail: '猫会跟着你的键盘和鼠标动。',
       stNeedPerm: 'macOS 需要「辅助功能」授权',
-      stNeedPermDetail: '没有这个授权，系统不会把你在别的软件里的输入告诉小叽。点下面的按钮打开系统设置，把小叽打开开关，小叽会自动重新装上监听（不用重启）。',
+      stNeedPermDetail: '没有这个授权，系统不会把你在别的软件里的输入告诉小叽。点下面的按钮打开系统设置，把小叽打开。授权后小叽会自动重装监听；如果键盘还是没反应，退出小叽再打开一次。',
       // 「输入监控」是另一个授权（监听键盘事件专用）。
-      // Tauri 版走原生 CGEventTap，要的是它；Electron 版走 libuiohook，要的是「辅助功能」。
+      // Tauri 版走原生 CGEventTap，要的是它。
       // 写死一句会让一半的用户照着找错开关。
       stNeedPermInput: 'macOS 需要「输入监控」授权',
-      stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开，小叽会自动重新装上监听（不用重启）。',
+      stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果键盘还是没反应，退出小叽再打开一次。',
       stNeedPermBtn: '打开系统设置',
-      stWayland: '当前是 Wayland 会话，不支持全局跟随',
-      stWaylandDetail: '你在用 Wayland 桌面会话，它出于安全考虑不告诉程序「别的窗口里发生了什么」，这是系统设计，没有办法绕开。切回 X11 会话就能用了。不受影响的部分：鼠标依然能点、能拖动猫咪，只是猫眼睛不会跟着外部光标转。',
       stUnsupported: '这个平台暂时不支持全局跟随',
       stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows 和 macOS。',
       stFailed: '全局跟随启动失败',
@@ -85,6 +83,8 @@
       stErrHookInstall: '系统级的输入监听装不上（SetWindowsHookEx 失败）',
       stKeyboardBlocked: '键盘这一路被系统挡住了',
       stKeyboardBlockedDetail: '监听器起来了、鼠标也在跟，但一个键盘事件都没收到。macOS 上通常是「输入监控」还没授权，或者授权之后需要重启一次小叽。鼠标跟随不受影响。',
+      stKeyboardSilent: '授权拿到了，但键盘还没通',
+      stKeyboardSilentDetail: '「输入监控」已经授权了，可小叽还是一个键盘事件都没收到。macOS 上这种情况通常要退出并重开一次小叽才生效。鼠标跟随不受影响。',
       stDegraded: '全局跟随可能不完整',
       stDegradedDetail: '监听装上了，但系统没有授权它读取输入，功能可能不生效。',
       stOff: '全局跟随已关闭',
@@ -145,14 +145,12 @@
       stWorking: 'Global follow is ready',
       stWorkingDetail: 'The cat will move along with your keyboard and mouse.',
       stNeedPerm: 'macOS needs "Accessibility" permission',
-      stNeedPermDetail: 'Without this permission the system will not tell LittleThing what you type in other apps. Hit the button below to open System Settings, turn LittleThing on — the listener is reinstalled automatically, no restart needed.',
+      stNeedPermDetail: 'Without this permission the system will not tell LittleThing what you type in other apps. Hit the button below to open System Settings and turn LittleThing on. The listener is reinstalled automatically — if the keyboard still does not respond, quit and reopen LittleThing once.',
       stNeedPermInput: 'macOS needs "Input Monitoring" permission',
-      stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring, turn LittleThing on — the listener is reinstalled automatically, no restart needed.',
+      stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the keyboard still does not respond, quit and reopen LittleThing once.',
       stNeedPermBtn: 'Open System Settings',
-      stWayland: 'This is a Wayland session — global follow is not available',
-      stWaylandDetail: 'You are on a Wayland desktop session, which by design does not tell apps what happens in other windows — that is a security model, not a bug, and there is no way around it. Switch to an X11 session to enable it. What still works: the mouse can still click and drag the cat; only the cat\'s eyes will not follow the outer cursor.',
       stUnsupported: 'Global follow is not available on this platform',
-      stUnsupportedDetail: 'Global key and mouse follow currently supports Windows, macOS and Linux (X11).',
+      stUnsupportedDetail: 'Global key and mouse follow currently supports Windows and macOS.',
       stFailed: 'Global follow failed to start',
       stFailedDetail: 'LittleThing could not install the system-level input listener.',
       // Backend failures come back as machine-readable codes, not sentences —
@@ -161,6 +159,8 @@
       stErrHookInstall: 'The system-level input listener could not be installed (SetWindowsHookEx failed)',
       stKeyboardBlocked: 'The keyboard path is blocked by the system',
       stKeyboardBlockedDetail: 'The listener is up and the mouse is following, but not a single key event came through. On macOS this usually means "Input Monitoring" is still off, or LittleThing needs one restart after you granted it. Mouse follow is unaffected.',
+      stKeyboardSilent: 'Permission granted, but the keyboard is still silent',
+      stKeyboardSilentDetail: '"Input Monitoring" is granted, yet LittleThing still receives no key events at all. On macOS this usually needs one quit-and-relaunch of LittleThing. Mouse follow is unaffected.',
       stDegraded: 'Global follow may be incomplete',
       stDegradedDetail: 'The listener is installed, but the system has not authorized it to read input, so it may not work.',
       stOff: 'Global follow is off',
@@ -178,14 +178,20 @@
   // 不是给人看的句子 —— 因为这个字段会被原样显示在提示条里，
   // 英文界面下出现一段中文没法看。这里把代号翻成人话。
   //
-  // 不认识的代号原样返回（万一是别的后端写的话），别吞掉。
+  // 不认识的代号原样返回（万一是以后新加的后端写的），别吞掉。
   const ERROR_TEXT = {
     tapCreateFailed: 'stErrTapCreate',
     hookInstallFailed: 'stErrHookInstall',
     keyboardBlocked: 'stKeyboardBlocked',
-    // Electron 那边的代号（input/index.js 的 capability()）。
+    // 「授权中途拿到了，但一个键都没收到」——
+    // 跟 keyboardBlocked 的区别是：这次是**授权之后**才哑的，
+    // 处置办法也不一样（要重启一次小叽，不是再去授权一遍）。
+    keyboardSilent: 'stKeyboardSilent',
+    // 权限类的代号（后端 capability.reason 里逗号分隔的那几个）。
+    needInputMonitoring: 'stNeedPermInput',
+    // macOS 10.15 之前没有「输入监控」，那时监听键盘靠的是「辅助功能」。
+    needAccessibilityForKeyboard: 'stNeedPerm',
     needAccessibility: 'stNeedPerm',
-    wayland: 'stWayland',
     unsupportedPlatform: 'stUnsupported'
   };
   function errorText(code) {
@@ -306,26 +312,25 @@
     // 用户没开任何一项 → 无话可说。
     if (!cfg.globalKeys && !cfg.globalMouse) return null;
 
-    // 平台层面就不支持（Wayland / 未知平台）
+    // 平台层面就不支持（Linux 之类）
     if (caps.supported === false) {
-      const wayland = caps.displayServer === 'wayland';
       return {
         level: 'bad',
-        title: wayland ? t('stWayland') : t('stUnsupported'),
-        detail: wayland ? t('stWaylandDetail') : t('stUnsupportedDetail'),
+        title: t('stUnsupported'),
+        detail: t('stUnsupportedDetail'),
         action: null
       };
     }
 
     // macOS 缺系统授权 —— 启动会「成功」但收不到事件。
     //
-    // ⚠️ 要哪一种授权，取决于走哪条后端：
-    //   Electron（libuiohook）→ 「辅助功能」
-    //   Tauri（原生 CGEventTap）→ 「输入监控」
+    // ⚠️ 要哪一种授权，后端用 `capability.permission` 告诉前端：
+    //   'inputMonitoring' → 「输入监控」（10.15+，监听键盘事件用的）
+    //   'accessibility'   → 「辅助功能」（10.15 之前的 macOS）
     // 写死一句会让一半的用户照着找错开关。
     // ⚠️ 只在**用户真的要读键盘**的时候才提示。
     //    只开鼠标跟随的用户不需要「输入监控」授权 ——
-    //    Electron 那边的 needsPermission 不看键盘开关，得在这里自己挡一下，
+    //    后端的 needsPermission 不看键盘开关，得在这里自己挡一下，
     //    不然会被催着去开一个用不上的权限。
     if (caps.needsPermission && cfg.globalKeys) {
       const inputMonitor = caps.permission === 'inputMonitoring';
@@ -345,6 +350,19 @@
         // ⚠️ 后端给的是代号，翻译了再显示（英文界面下别冒中文）。
         detail: errorText(st.lastError) + ' — ' + t('stFailedDetail'),
         action: null
+      };
+    }
+
+    // 「授权中途拿到了，但键盘一直没通」——
+    // 比下面的 keyboardBlocked 更具体：这次是**授权之后**才哑的，
+    // 所以要说的是「重启一次」，不是「再去授权一遍」。
+    // ⚠️ 必须排在 keyboardBlocked 前面 —— 它的条件 keyboardSilent 也满足。
+    if (st.lastError === 'keyboardSilent') {
+      return {
+        level: 'warn',
+        title: t('stKeyboardSilent'),
+        detail: t('stKeyboardSilentDetail'),
+        action: { label: t('stRecheck'), kind: 'recheck' }
       };
     }
 
@@ -610,11 +628,9 @@
     api.onInputStatusChanged(() => renderInputStatus());
   }
 
-  // 另外每 2 秒也重画一次。三个原因：
+  // 另外每 2 秒也重画一次。两个原因：
   //   1. 事件可能在这个页面挂上监听**之前**就发过了（页面开得晚）；
-  //   2. Electron 那边的 preload 没有 onInputStatusChanged，
-  //      只能靠轮询才能看到「授权已经给了」；
-  //   3. 「收到几个键 / 几个鼠标事件」这类数字本身就在动。
+  //   2. 「收到几个键 / 几个鼠标事件」这类数字本身就在动。
   setInterval(renderInputStatus, 2000);
 
   $('save').addEventListener('click', () => {

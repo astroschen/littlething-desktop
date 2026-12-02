@@ -4,7 +4,7 @@ name: Release
 #
 # 本仓库的 Release **只发 Tauri 版**（v2，Windows 走 WebView2、
 # macOS 走 WKWebView、Linux 走 WebKitGTK）。
-# Electron 版（v1）已经整体迁移掉了，源码不在仓库里，
+# Electron 版（v1）已经整体迁移掉了，它的源码在 git 历史 `beb7d22` 里，
 # 它最后一条 Release 是 v1.0.4。
 #
 # 一共四个包：
@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # 应用版本号有三处：package.json（Electron 侧的包信息）、
+          # 应用版本号有三处：package.json（包信息）、
           # src-tauri/Cargo.toml 和 src-tauri/tauri.conf.json（Tauri 用的两个）。
           # 不一样的话，产物名里的版本号会自相矛盾（安装包一个版本、显示的另一个）。
           pkg=$(sed -n 's/^  "version": *"\(.*\)",*$/\1/p' package.json | head -1)

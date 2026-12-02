@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// 后端收到的事件计数。
 ///
-/// 用来分辨两种完全不同的故障（Electron 版 input/index.js 里就有这套）：
+/// 用来分辨两种完全不同的故障：
 ///   - 计数全是 0 → 钩子压根没起来（没授权 / 建 tap 失败）；
 ///   - 只有 mouse 在涨 → 钩子起来了，是**键盘那一路**被系统拦了
 ///     （macOS 上就是「输入监控」没授权）。
@@ -19,10 +19,11 @@ pub struct InputStats {
 
 /// 平台能力探测结果。
 ///
-/// ⚠️ **字段名和形状必须跟 Electron 版一致**（input/index.js 的 capability()）。
+/// ⚠️ **字段名和形状是前端契约的一部分** ——
 ///    前端 settings.js 的 inputStatusState() 读的是 `st.capability.xxx`，
 ///    形状对不上时它读到 undefined，于是「需要授权」「后端启动失败」
 ///    这些提示**一个都不会显示** —— 用户根本不知道自己少了什么权限。
+///    （这套形状最早是从 Electron 版主进程抄过来的，源码在 git 历史 `beb7d22`。）
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputCapability {
@@ -64,6 +65,9 @@ impl InputStatus {
             && self.last_error == other.last_error
             && self.capability.needs_permission == other.capability.needs_permission
             && self.capability.reason == other.capability.reason
+            // ⚠️ `permission` 也要比 —— 它一变，设置页显示的文案就换一套
+            //    （「输入监控」↔「辅助功能」），不推的话前端还拿着旧的。
+            && self.capability.permission == other.capability.permission
     }
 }
 
@@ -112,10 +116,26 @@ pub struct InputController {
     /// 不置位的话状态会显示「一切正常」，而键盘其实还是死的 ——
     /// 正是这个 bug 最坑的地方。
     keyboard_blocked: bool,
+    /// 键盘那一半没装上，是因为**缺哪个授权**？（机器可读代号）
+    ///
+    /// 空 = 不是授权问题（或者还没查出来）。
+    /// 有值 = `needInputMonitoring`（缺「输入监控」）或
+    /// `needAccessibilityForKeyboard`（缺「辅助功能」，tap 建不起来）。
+    /// 有了它，设置页能直接告诉用户「去开哪个开关」，
+    /// 而不是笼统地说一句「键盘被挡住了」。
+    keyboard_blocked_reason: String,
     /// 这次 hook 是什么时候起来的（用来给「热机时间」留个底）。
     started_at: Option<Instant>,
     stats_key: Arc<AtomicU64>,
     stats_mouse: Arc<AtomicU64>,
+    /// 「输入监控」是**这次运行中途**才拿到授权的吗？
+    ///
+    /// macOS 上有个坑：授权是运行途中才加上的话，光重建 tap 不一定够 ——
+    /// 系统可能要求把 app 重启一遍才把键盘事件放行。
+    /// 记下授权的时刻，就能把「授权了但还是收不到键」和
+    /// 「启动之前就授过权的（正常的）」区分开：
+    /// 只有前者才值得提示用户「重启一次试试」。
+    granted_at: Option<Instant>,
     /// 上次推给前端的状态。用来判断「影响提示的那部分」有没有变。
     last_status: Option<InputStatus>,
 }
@@ -132,10 +152,21 @@ impl InputController {
             want_mouse: false,
             last_error: String::new(),
             keyboard_blocked: false,
+            keyboard_blocked_reason: String::new(),
             started_at: None,
             stats_key: Arc::new(AtomicU64::new(0)),
             stats_mouse: Arc::new(AtomicU64::new(0)),
+            granted_at: None,
             last_status: None,
+        }
+    }
+
+    /// 「输入监控」刚刚才拿到授权（运行中途翻的）。
+    ///
+    /// 由 main.rs 那个 250ms 的循环在发现「上一拍没权限、这一拍有了」时调用。
+    pub fn note_permission_granted(&mut self) {
+        if self.granted_at.is_none() {
+            self.granted_at = Some(Instant::now());
         }
     }
 
@@ -162,6 +193,37 @@ impl InputController {
         }
     }
 
+    /// 光标位置要不要靠轮询拿？（main.rs 的 16ms 那个循环）
+    ///
+    /// - **macOS：永远要。**
+    ///   光标位置用 `CGEventGetLocation` 拿，**不需要任何授权**；
+    ///   而 tap 的鼠标事件要「辅助功能」—— 没给就一条都送不来。
+    ///   ⚠️ v1.0.6 就是在这翻的车：轮询被写成「钩子没跑起来才跑」，
+    ///   去掉「辅助功能」建 tap 的门槛之后 tap 一定能建 → 轮询被关掉 →
+    ///   鼠标跟随整个死掉（而 tap 又一条事件都送不来）。
+    ///   现在 macOS 上的分工是：
+    ///   **位置 = 轮询（零权限）／鼠标按键 = tap（要辅助功能）／键盘 = tap（要输入监控）**。
+    /// - **Windows：钩子正常跑的时候不用轮询**（钩子更快更准），
+    ///   钩子没装上时才用轮询兜底。
+    pub fn cursor_polling_needed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            true
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            !self.is_running()
+        }
+    }
+
+    /// 记一笔「鼠标动了一下」。
+    ///
+    /// macOS 上光标位置是**轮询**拿的（不在 tap 里），所以计数要在这儿补 ——
+    /// 不然状态里的 mouse 永远是 0，「键盘是不是被挡住了」那条判断就永远不成立。
+    pub fn note_mouse_move(&self) {
+        self.stats_mouse.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// 当前状态（给前端看的）。
     pub fn status(&self) -> InputStatus {
         let stats = InputStats {
@@ -170,22 +232,41 @@ impl InputController {
         };
         // 「键盘这一路是不是被挡住了？」
         //
-        // 两个来源：
+        // 三个来源：
         //   1. 建 tap 时键盘那一半被拒 → macos::start 直接告诉我们（keyboard_blocked）；
-        //   2. tap 起来了、鼠标事件在涨、但一个键都没收到 → 键盘那路被系统静默丢了
-        //      （macOS 上最常见：授权了但没重建 tap，或者授权后需要重启小叽）。
+        //   2. 授权是**运行中途**才拿到的（granted_at 有值），但一个键都没收到
+        //      → macOS 上这种情况多半要退出并重开一次小叽才放行；
+        //   3. 授权早就有了、tap 也重建了，还是一个键都没收到 → 也是被挡住了。
         //
-        // 第 2 条要排除「用户就是没按过键」这种情况 ——
-        // 所以要求鼠标那边**已经有事件**（说明 tap 真的通着），
-        // 并且给 3 秒热机时间。
-        let keyboard_blocked = self.keyboard_blocked
-            || (self.want_keyboard
-                && stats.mouse > 0
-                && stats.key == 0
-                && self
-                    .started_at
-                    .map(|t| t.elapsed().as_secs() >= 3)
-                    .unwrap_or(false));
+        // 第 2、3 条都要求「鼠标那边已经有事件」（说明监听器真的通着），
+        // 并给几秒热机时间 —— 否则用户刚打开设置还没按过一个键就被误报。
+        let hot_enough = self
+            .started_at
+            .map(|t| t.elapsed().as_secs() >= 3)
+            .unwrap_or(false);
+        let no_keys_yet = self.want_keyboard && stats.mouse > 0 && stats.key == 0;
+        let keyboard_blocked = self.keyboard_blocked || (no_keys_yet && hot_enough);
+        // 「授权刚拿到，但一个键都还没收到」—— 单独一个代号，
+        // 因为处置办法不一样：要的是**重启一次小叽**，不是再去授权一遍。
+        let silent_after_grant = self
+            .granted_at
+            .map(|t| t.elapsed().as_secs() >= 5)
+            .unwrap_or(false)
+            && no_keys_yet
+            && hot_enough;
+        // ⚠️ last_error 里放的是**机器可读代号**，不是给人看的句子 ——
+        //    它会被前端原样显示，英文界面下冒一段中文没法看。
+        //    代号 → 文案的映射在 frontend/settings.js 的 i18n 表里。
+        let mut last_error = self.last_error.clone();
+        if last_error.is_empty() {
+            if silent_after_grant {
+                last_error = "keyboardSilent".to_string();
+            } else if keyboard_blocked {
+                // 「鼠标在动、键一直没来」—— 说清楚是键盘这一路哑了，
+                // 别让状态显示成「一切正常」。
+                last_error = "keyboardBlocked".to_string();
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             let listen_ok = macos::can_listen();
@@ -210,12 +291,27 @@ impl InputController {
             if !trusted {
                 codes.push("needAccessibility");
             }
+            // 建 tap 时发现「输入监控」已经有了、但 tap 还是建不起来 ——
+            // 那多半是「辅助功能」这道坎没过。把它也报上去。
+            if self.keyboard_blocked_reason == "needAccessibilityForKeyboard" {
+                codes.push("needAccessibilityForKeyboard");
+            }
             let reason = codes.join(",");
+            // ⚠️ 「输入监控」和「辅助功能」是两件事，缺哪个要说哪个。
+            //    `permission` 决定设置页显示哪套文案 ——
+            //    报错了会让用户去开一个用不上的开关。
+            let permission = if self.keyboard_blocked_reason == "needAccessibilityForKeyboard" {
+                "accessibility".to_string()
+            } else {
+                macos::listen_permission_kind().to_string()
+            };
             return InputStatus {
                 running: self.is_running(),
                 backend: "cgeventtap".to_string(),
-                last_error: self.last_error.clone(),
-                degraded: keyboard_blocked || (!listen_ok && self.want_keyboard),
+                last_error: last_error.clone(),
+                degraded: keyboard_blocked
+                    || silent_after_grant
+                    || (!listen_ok && self.want_keyboard),
                 want_keyboard: self.want_keyboard,
                 want_mouse: self.want_mouse,
                 stats,
@@ -226,9 +322,10 @@ impl InputController {
                     reason,
                     // ⚠️ 只在**真的要读键盘**的时候才要授权。
                     //    只开鼠标跟随的用户不该被催着去开「输入监控」。
-                    needs_permission: !listen_ok && self.want_keyboard,
+                    needs_permission: self.want_keyboard
+                        && (!listen_ok || !self.keyboard_blocked_reason.is_empty()),
                     display_server: String::new(),
-                    permission: macos::listen_permission_kind().to_string(),
+                    permission,
                 },
             };
         }
@@ -237,8 +334,8 @@ impl InputController {
             return InputStatus {
                 running: self.is_running(),
                 backend: "win32-ll-hook".to_string(),
-                last_error: self.last_error.clone(),
-                degraded: keyboard_blocked,
+                last_error: last_error.clone(),
+                degraded: keyboard_blocked || silent_after_grant,
                 want_keyboard: self.want_keyboard,
                 want_mouse: self.want_mouse,
                 stats,
@@ -258,7 +355,7 @@ impl InputController {
             InputStatus {
                 running: false,
                 backend: "none".to_string(),
-                last_error: self.last_error.clone(),
+                last_error: last_error.clone(),
                 degraded: false,
                 want_keyboard: self.want_keyboard,
                 want_mouse: self.want_mouse,
@@ -322,6 +419,7 @@ impl InputController {
         self.stop_flag = Some(flag.clone());
         self.last_error = String::new();
         self.keyboard_blocked = false;
+        self.keyboard_blocked_reason = String::new();
         self.started_at = Some(Instant::now());
 
         #[cfg(target_os = "macos")]
@@ -353,22 +451,71 @@ impl InputController {
             match tap {
                 None => {
                     self.stop_flag = None;
-                    self.last_error = "tapCreateFailed".to_string();
-                    crate::config::debug_log(
-                        "macos: CGEventTap 创建失败（全局输入监听没装上）",
-                    );
+                    // ⚠️ CGEventTapCreate 在缺「输入监控」时**直接返回 NULL**
+                    //    （不只是「建起来但收不到事件」）。所以「tap 没建起来」
+                    //    十有八九就是权限没给 —— 报成「启动失败」等于让用户瞎找。
+                    //    顺手查一下缺哪个授权，别让用户自己猜。
+                    self.keyboard_blocked_reason = if !macos::can_listen() {
+                        "needInputMonitoring".to_string()
+                    } else if !macos::is_trusted() {
+                        "needAccessibilityForKeyboard".to_string()
+                    } else {
+                        String::new()
+                    };
+                    self.last_error = if self.keyboard_blocked_reason.is_empty() {
+                        "tapCreateFailed".to_string()
+                    } else {
+                        self.keyboard_blocked_reason.clone()
+                    };
+                    crate::config::debug_log(&format!(
+                        "macos: CGEventTap 创建失败（全局输入监听没装上，原因：{}）",
+                        if self.keyboard_blocked_reason.is_empty() {
+                            "unknown"
+                        } else {
+                            &self.keyboard_blocked_reason
+                        }
+                    ));
                 }
                 Some(t) => {
                     // ⚠️ 键盘那一半没装上（退回去只装鼠标）必须**如实上报**，
                     //    不然状态会显示「一切正常」而键盘其实还是死的。
                     self.keyboard_blocked = t.keyboard_blocked;
                     if t.keyboard_blocked {
-                        self.last_error = "keyboardBlocked".to_string();
-                        crate::config::debug_log(
-                            "macos: CGEventTap 只装上了鼠标那一半，键盘事件收不到",
-                        );
+                        // 顺手查一下**缺哪个授权** —— 别让用户自己猜。
+                        //
+                        // 建带键盘的 tap 失败，最常见就是 TCC 那道坎没过：
+                        //   「输入监控」没给 → 键盘事件系统不给你；
+                        //   「辅助功能」没给 → tap 根本建不起来。
+                        // 两个都没给的话，先说「输入监控」（那是键盘的正主）。
+                        self.keyboard_blocked_reason = if !macos::can_listen() {
+                            "needInputMonitoring".to_string()
+                        } else if !macos::is_trusted() {
+                            "needAccessibilityForKeyboard".to_string()
+                        } else {
+                            String::new()
+                        };
+                        self.last_error = if self.keyboard_blocked_reason.is_empty() {
+                            "keyboardBlocked".to_string()
+                        } else {
+                            self.keyboard_blocked_reason.clone()
+                        };
+                        crate::config::debug_log(&format!(
+                            "macos: CGEventTap 只装上了鼠标那一半，键盘事件收不到（原因：{}）",
+                            if self.keyboard_blocked_reason.is_empty() {
+                                "unknown"
+                            } else {
+                                &self.keyboard_blocked_reason
+                            }
+                        ));
                     }
                     self.run_loop = Some(t.run_loop);
+                    if t.mouse_blocked {
+                        // 只丢了「鼠标按键」，位置还跟着（轮询在管）。
+                        // 不弹提示 —— 这不是用户能授权解决的事。
+                        crate::config::debug_log(
+                            "macos: CGEventTap 只装上了键盘那一半，鼠标按键收不到（位置跟随不受影响）",
+                        );
+                    }
                 }
             }
         }
@@ -445,34 +592,38 @@ pub fn prompt_permission_if_needed(want_keyboard: bool, want_secret: bool) {
     }
 }
 
-pub fn open_permission_settings() {
+/// 打开系统设置里缺的那一项。
+///
+/// - `want_keyboard` → 要「输入监控」（监听键盘事件）
+/// - `want_secret`   → 要「辅助功能」（读别的 app 的 UI）
+///
+/// ⚠️ 两个面板**不能一起开**：
+///    老实现不管缺什么，先弹一遍辅助功能的授权框、再把两个面板挨个开一遍，
+///    用户最后停在的是「辅助功能」—— 而他真正要开的是「输入监控」，
+///    正好是这套文案想消除的那种困惑。
+///    所以「输入监控」优先，开了它就直接返回。
+pub fn open_permission_settings(want_keyboard: bool, want_secret: bool) {
     #[cfg(target_os = "macos")]
     {
-        // ⚠️ **只打开真正缺的那一项**。
-        //    老实现不管三七二十一先把「辅助功能」的框弹出来、再把
-        //    「输入监控」和「辅助功能」两个面板挨个开一遍 ——
-        //    Tauri 版明明只需要「输入监控」，用户却被丢到「辅助功能」面板上，
-        //    正好是这套文案想消除的那种困惑。
-        //
-        // 这里按当前缺什么开什么：
-        //   - 缺「输入监控」→ 开输入监控面板
-        //   - 缺「辅助功能」→ 开辅助功能面板（并在还没授权时弹系统的授权框）
-        let need_listen = !macos::can_listen();
-        let need_ax = !macos::is_trusted();
+        let need_listen = want_keyboard && !macos::can_listen();
+        let need_ax = want_secret && !macos::is_trusted();
 
-        if need_ax {
-            macos::prompt_accessibility();
-        }
         if need_listen && macos::listen_permission_kind() == "inputMonitoring" {
             let _ = std::process::Command::new("open")
                 .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
                 .spawn();
+            return;
         }
         if need_ax {
+            macos::prompt_accessibility();
             let _ = std::process::Command::new("open")
                 .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                 .spawn();
         }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (want_keyboard, want_secret);
     }
 }
 
@@ -819,7 +970,7 @@ mod macos {
                             .unwrap_or(false);
                         if !skip {
                             ctx.pressed.insert(code, now);
-                            // 计数放在**真的发出去**的地方（跟 Electron 版同口径）。
+                            // 计数放在**真的发出去**的地方。
                             ctx.stats_key.fetch_add(1, Ordering::Relaxed);
                             let _ = ctx.app.emit("pet:global-key", KeyPayload { kind: "down", code });
                         }
@@ -854,6 +1005,9 @@ mod macos {
                     }
                 }
             }
+            // ⚠️ 这个分支现在**不会触发** —— ms_mask 里没有 MOUSE_MOVED 了。
+            //    光标位置改由 main.rs 的 16ms 轮询负责（不需要任何授权）。
+            //    留着这段是因为万一以后要把位置也交回 tap，改个 mask 就行。
             K_CG_EVENT_MOUSE_MOVED
             | K_CG_EVENT_LEFT_MOUSE_DRAGGED
             | K_CG_EVENT_RIGHT_MOUSE_DRAGGED
@@ -908,6 +1062,9 @@ mod macos {
         pub run_loop: usize,
         /// 键盘那一半是不是没装上（退回去只装了鼠标）。
         pub keyboard_blocked: bool,
+        /// 鼠标**按键**那一半是不是没装上（退回去只装了键盘）。
+        /// 光标**位置**不受影响 —— 那是 main.rs 的轮询在管。
+        pub mouse_blocked: bool,
     }
 
     pub fn start(
@@ -928,16 +1085,23 @@ mod macos {
             }
             let mut ms_mask: u64 = 0;
             if want_mouse {
+                // ⚠️ 这里**故意不含** MOUSE_MOVED 和三个 *_DRAGGED。
+                //
+                // 光标**位置**走 main.rs 的 16ms 轮询（CGEventGetLocation，
+                // 不需要任何授权），tap 只管鼠标**按键**。分工是清楚的：
+                //   位置 → 轮询（零权限，谁都能用）
+                //   按键 → tap（要「辅助功能」）
+                //   键盘 → tap（要「输入监控」）
+                //
+                // 以前位置和按键都塞在 tap 里，结果「没给辅助功能」时
+                // tap 一条事件都送不来，鼠标跟随跟着一起死
+                // （v1.0.6 的回归就是这么来的）。
                 ms_mask |= (1 << K_CG_EVENT_LEFT_MOUSE_DOWN)
                     | (1 << K_CG_EVENT_LEFT_MOUSE_UP)
                     | (1 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
                     | (1 << K_CG_EVENT_RIGHT_MOUSE_UP)
-                    | (1 << K_CG_EVENT_MOUSE_MOVED)
-                    | (1 << K_CG_EVENT_LEFT_MOUSE_DRAGGED)
-                    | (1 << K_CG_EVENT_RIGHT_MOUSE_DRAGGED)
                     | (1 << K_CG_EVENT_OTHER_MOUSE_DOWN)
-                    | (1 << K_CG_EVENT_OTHER_MOUSE_UP)
-                    | (1 << K_CG_EVENT_OTHER_MOUSE_DRAGGED);
+                    | (1 << K_CG_EVENT_OTHER_MOUSE_UP);
             }
             let mask = kb_mask | ms_mask;
 
@@ -970,15 +1134,34 @@ mod macos {
                 tap_callback,
                 ctx as *mut c_void,
             );
+            let mut keyboard_blocked = false;
+            let mut mouse_blocked = false;
 
-            // 建不起来就退一步只装鼠标。
+            // 建不起来就**先保键盘**。
             //
-            // 原因：键盘那一半的 mask 在缺「输入监控」授权时可能让整个
-            // CGEventTapCreate 失败。而**鼠标事件不需要任何授权** ——
-            // 总不能让一个键盘权限把鼠标跟随也一起拖下水
-            // （老代码正是这么翻车的：辅助功能没给 → 整个 tap 不建 →
-            //   鼠标靠 16ms 轮询兜底看起来还活着，键盘彻底聋了）。
+            // 光标**位置**走 main.rs 的 16ms 轮询（零授权），
+            // 所以 tap 这一路整条丢掉，最多是「点别处时爪子不按下去」；
+            // 键盘可不能丢 —— 它是唯一真正只能靠 tap 的功能。
+            //
+            // ⚠️ 老代码退的是「只装鼠标」，等于把键盘直接扔了：
+            //    v1.0.6 的键盘全程没响、鼠标也跟着死，就是这么来的。
             if tap.is_null() && want_keyboard && want_mouse {
+                tap = CGEventTapCreate(
+                    K_CG_SESSION_EVENT_TAP,
+                    K_CG_HEAD_INSERT_EVENT_TAP,
+                    K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
+                    kb_mask,
+                    tap_callback,
+                    ctx as *mut c_void,
+                );
+                if !tap.is_null() {
+                    // 这条 tap 收不到鼠标按键，别让回调以为能收到。
+                    (*ctx).want_mouse = false;
+                    mouse_blocked = true;
+                }
+            }
+            // 连「只要键盘」都不行 → 退到只装鼠标，并且**如实上报**键盘被挡。
+            if tap.is_null() && want_keyboard {
                 tap = CGEventTapCreate(
                     K_CG_SESSION_EVENT_TAP,
                     K_CG_HEAD_INSERT_EVENT_TAP,
@@ -990,22 +1173,26 @@ mod macos {
                 if !tap.is_null() {
                     // 这条 tap 收不到键盘，别让回调以为能收到。
                     (*ctx).want_keyboard = false;
+                    keyboard_blocked = true;
                 }
             }
 
             crate::config::debug_log(&format!(
-                "macos tap start: listen={} trusted={} tap_ok={} want_kb={} want_ms={}",
+                "macos tap start: listen={} trusted={} tap_ok={} want_kb={} want_ms={} kb_blocked={} ms_blocked={}",
                 can_listen(),
                 is_trusted(),
                 !tap.is_null(),
                 want_keyboard,
-                want_mouse
+                want_mouse,
+                keyboard_blocked,
+                mouse_blocked
             ));
             if tap.is_null() {
                 (*ctx).stop_flag.store(true, Ordering::Relaxed);
                 let _ = tx.send(TapStart {
                     run_loop: 0,
                     keyboard_blocked: want_keyboard,
+                    mouse_blocked: want_mouse,
                 });
                 let _ = Box::from_raw(ctx);
                 return;
@@ -1017,7 +1204,8 @@ mod macos {
             CGEventTapEnable(tap, true);
             let _ = tx.send(TapStart {
                 run_loop: rl as usize,
-                keyboard_blocked: (*ctx).want_keyboard == false && want_keyboard,
+                keyboard_blocked,
+                mouse_blocked,
             });
             // ⚠️ 停的时候可能正好卡在这个窗口里（run loop 还没进）：
             //    CFRunLoopStop 对没跑起来的 run loop 是**空操作**，
@@ -1129,7 +1317,6 @@ mod win32 {
                                 if !skip {
                                     st.pressed.insert(key_code, now);
                                     // 计数放在**真的发出去**的地方 ——
-                                    // 跟 Electron 版口径一致（那边数的是 emit 出去的）。
                                     st.stats_key.fetch_add(1, Ordering::Relaxed);
                                     if let Some(win) = st.app.get_webview_window("pet") {
                                         let _ = win.emit(

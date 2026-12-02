@@ -1,1 +1,48 @@
-.menu{min-width:168px;padding:5px;border-radius:12px;max-height:100%;overflow:hidden}.mi{display:flex;align-items:center;gap:9px;width:100%;padding:7px 11px;border:0;border-radius:7px;background:0 0;color:inherit;font:inherit;font-size:13.5px;text-align:left;cursor:default;white-space:nowrap}.msep{height:1px;margin:4px 9px}.mi-accel{margin-left:auto;font-size:12px;opacity:.55}
+/* ---------------------------------------------------------------------------
+ * menu-core.css — 右键菜单的结构层
+ *
+ * 只管布局和排布，不碰颜色、字体、圆角、阴影。
+ * 那些在 menu-themes.css 里，按 [data-skin-ui] 门控。
+ *
+ * 为什么右键菜单要自己画（不用系统原生菜单）：
+ *   原生菜单是**操作系统**画的 —— Windows 上就是标准 Win32 菜单，
+ *   想给它上液态玻璃/涂鸦风是做不到的，CSS 完全够不着它。
+ *   要换皮就只能自己画一个 HTML 窗口当菜单。
+ * ------------------------------------------------------------------------- */
+
+.menu {
+  /* 主进程按菜单项数量算好窗口尺寸，这里只负责把面板放进窗口 */
+  min-width: 168px;
+  padding: 5px;
+  border-radius: 12px;
+  /* 面板尺寸由内容撑开，但高度不能超过窗口 */
+  max-height: 100%;
+  overflow: hidden;
+}
+
+/* ---------- 菜单项 ---------- */
+.mi {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: default;
+  white-space: nowrap;
+}
+
+/* 分隔线 */
+.msep {
+  height: 1px;
+  margin: 4px 9px;
+}
+
+/* 加速键提示（暂不用，留着占位免得以后加又要重排） */
+.mi-accel { margin-left: auto; font-size: 12px; opacity: .55; }

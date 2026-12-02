@@ -1,0 +1,450 @@
+//! 配置护栏：把任意来源的配置收拾成一份能安全用的 `Config`。
+//!
+//! # 为什么 Rust 这边要自己写一份
+//!
+//! `serde` 直接反序列化是「全有或全无」——配置里**任何一个**字段类型不对
+//! （老版本留下的字符串透明度、手改坏的位置、从网页版抄过来的脏值），
+//! 整份配置就都读不出来，用户所有设置一起回默认值。
+//!
+//! 这里改成**逐字段取值 + 逐字段兜底**：一个字段坏，只坏那一个字段。
+//!
+//! # 为什么不是 serde 的自定义 deserialize
+//!
+//! serde 的 `deserialize_with` 是「这个字段怎么读」，而护栏要管的是
+//! 「字段类型不对时退到什么值」——这在 serde 里没有统一的位置，
+//! 26 个字段各写一个 deserializer 反而更乱。这里手工构造，值都看得见。
+//!
+//! # 语义从哪来
+//!
+//! 逐条对齐 Electron 版主进程里的 `sanitizeConfig`（`main.js`）。
+//! 换壳子不该让用户丢设置，所以两边的行为必须一致 ——
+//! 那份源码在 git 历史 `beb7d22` 里，迁移时按它对齐的。
+//! 现在这里是这套逻辑的唯一实现。
+//!
+//! ⚠️ 已知的一处细微差异：`to_number` 对 `"0x10"` 这类十六进制字符串
+//!   不解析（JS 的 `Number()` 会解析成 16）。配置里不会出现这种值，
+//!   真出现了退回兜底值也安全。
+
+use serde_json::{Map, Value};
+
+use crate::config::{Config, Position};
+
+// ---------------------------------------------------------------------------
+// 基础转换（toInt / toNumber / toBool）
+// ---------------------------------------------------------------------------
+
+/// JS `Number()` 语义：字符串能转成**有限**数就算数。
+///
+/// 认得 `"0.25"`、`" 42 "`、`"1e3"`；不认得 `""`、`"abc"`、`"Infinity"`。
+fn to_number(value: Option<&Value>, fallback: f64) -> f64 {
+    match value {
+        Some(Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()).unwrap_or(fallback),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return fallback;
+            }
+            t.parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(fallback)
+        }
+        _ => fallback,
+    }
+}
+
+/// JS `Math.round()` 语义：`.5` 往 **+∞** 方向（`-3.5` → `-3`）。
+///
+/// ⚠️ Rust 的 `f64::round()` 是「远离零」（`-3.5` → `-4`），语义相反。
+///    坐标取整用错了会让窗口往反方向偏半个像素，所以这里自己写。
+fn js_round(v: f64) -> f64 {
+    (v + 0.5).floor()
+}
+
+/// 坐标取整：收成有限整数（JS `toInt`）。
+fn to_int(value: Option<&Value>) -> Option<f64> {
+    let n = to_number(value, f64::NAN);
+    if n.is_finite() {
+        Some(js_round(n))
+    } else {
+        None
+    }
+}
+
+/// 布尔值（JS `toBool`）。
+///
+/// ⚠️ 字符串必须认得出「假」——单纯 `!!"false"` 是 true，
+///    会把「关掉保密模式」变成「开着」。这种**反向**的静默错误比崩溃更难查。
+fn to_bool(value: Option<&Value>, fallback: bool) -> bool {
+    match value {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().map(|v| v != 0.0).unwrap_or(fallback),
+        Some(Value::String(s)) => {
+            let t = s.trim().to_ascii_lowercase();
+            match t.as_str() {
+                "" => fallback,
+                "false" | "0" | "no" | "off" | "null" | "undefined" => false,
+                "true" | "1" | "yes" | "on" => true,
+                _ => fallback,
+            }
+        }
+        // null / 对象 / 数组 → 走兜底。JS 里 `typeof null === "object"`，
+        // 同样落到兜底分支。
+        _ => fallback,
+    }
+}
+
+/// 字符串（JS `String(value || fallback)`）。
+///
+/// JS 的 `||` 对 `""` / `0` / `false` 都当「没有」——
+/// 所以 `coat: 0` 会退回默认值，而不是变成字符串 `"0"`。
+fn to_string_or(value: Option<&Value>, fallback: &str) -> String {
+    match value {
+        Some(Value::String(s)) => {
+            if s.is_empty() {
+                fallback.to_string()
+            } else {
+                s.clone()
+            }
+        }
+        Some(Value::Number(n)) => {
+            let f = n.as_f64().unwrap_or(0.0);
+            if f == 0.0 {
+                fallback.to_string()
+            } else {
+                n.to_string()
+            }
+        }
+        Some(Value::Bool(b)) => {
+            if *b {
+                "true".to_string()
+            } else {
+                fallback.to_string()
+            }
+        }
+        _ => fallback.to_string(),
+    }
+}
+
+/// 颜色：只认 `#rgb` / `#rrggbb`（JS `toHexColor`）。
+///
+/// 别的（`"red"`、`"rgb(1,2,3)"`、null、手改配置写坏的）一律退回默认值 ——
+/// 一个坏颜色会让前端的 `THREE.Color.set()` 抛异常，把整只猫带走。
+///
+/// `#rgb` 会展开成 `#rrggbb`（three.js 两种都吃，统一成 6 位更省心）。
+pub fn hex_color(value: Option<&str>, fallback: &str) -> String {
+    let s = match value {
+        Some(s) => s.trim().to_ascii_lowercase(),
+        None => return fallback.to_string(),
+    };
+    let body = match s.strip_prefix('#') {
+        Some(b) => b,
+        None => return fallback.to_string(),
+    };
+    let chars: Vec<char> = body.chars().collect();
+    if !chars.iter().all(|c| c.is_ascii_hexdigit()) {
+        return fallback.to_string();
+    }
+    match chars.len() {
+        6 => s,
+        3 => format!(
+            "#{}{}{}{}{}{}",
+            chars[0], chars[0], chars[1], chars[1], chars[2], chars[2]
+        ),
+        _ => fallback.to_string(),
+    }
+}
+
+fn to_hex_color(value: Option<&Value>, fallback: &str) -> String {
+    hex_color(value.and_then(|v| v.as_str()), fallback)
+}
+
+/// 透明度：`0..1`（JS `clampOpacity`）。
+///
+/// 兜底是 **1**（完全可见），不是 0 —— 透明度坏了最多是「不透明」，
+/// 全透明的话猫直接看不见，用户会以为程序挂了。
+fn clamp_opacity(value: Option<&Value>) -> f64 {
+    let n = to_number(value, 1.0);
+    n.clamp(0.0, 1.0)
+}
+
+/// 缩放：正数，上限 3 倍（JS `clampScale`）。
+///
+/// 这个倍数是**整体缩放**：窗口按它变大，画面（猫 + 键盘 + 鼠标 + 桌子）
+/// 也同比变大 —— 渲染那边不用动，窗口一大，画布跟着大，同一片世界
+/// 塞进更多像素，构图一点不变。
+fn clamp_scale(value: Option<&Value>) -> f64 {
+    let n = to_number(value, 1.0);
+    if n <= 0.0 {
+        return 1.0;
+    }
+    n.min(3.0)
+}
+
+/// 保存的位置：必须是整数对，否则拿到坏坐标启动时就会跑偏（JS `normalizePosition`）。
+fn normalize_position(value: Option<&Value>) -> Option<Position> {
+    let obj = value?.as_object()?;
+    let x = to_int(obj.get("x"))?;
+    let y = to_int(obj.get("y"))?;
+    Some(Position { x, y })
+}
+
+// ---------------------------------------------------------------------------
+// 主入口
+// ---------------------------------------------------------------------------
+
+/// 把一份任意 JSON 收拾成 `Config`。
+///
+/// **所有**配置入口都必须走这里：
+/// - 读配置文件（`config.rs` 的 `load_config`）
+/// - 设置页保存（`main.rs` 的 `apply_config`）
+/// - 旧目录迁移
+///
+/// 少走一处，就少一处「一个字段坏 → 整份设置丢」的路。
+pub fn sanitize_config(raw: &Value) -> Config {
+    let d = Config::default();
+    let empty = Map::new();
+    let obj = raw.as_object().unwrap_or(&empty);
+    let f = |key: &str| obj.get(key);
+
+    Config {
+        language: match f("language").and_then(|v| v.as_str()) {
+            Some("en") => "en".to_string(),
+            _ => "zh".to_string(),
+        },
+        coat: to_string_or(f("coat"), &d.coat),
+        skin_id: to_string_or(f("skinId"), ""),
+        show_keyboard: to_bool(f("showKeyboard"), d.show_keyboard),
+        show_mouse: to_bool(f("showMouse"), d.show_mouse),
+        left_mouse: to_bool(f("leftMouse"), d.left_mouse),
+        auto_demo: to_bool(f("autoDemo"), d.auto_demo),
+        global_keys: to_bool(f("globalKeys"), d.global_keys),
+        global_mouse: to_bool(f("globalMouse"), d.global_mouse),
+        mouse_jitter: to_bool(f("mouseJitter"), d.mouse_jitter),
+        mouse_jitter_amount: clamp_opacity(f("mouseJitterAmount")),
+        sleep_minutes: to_number(f("sleepMinutes"), d.sleep_minutes).max(0.0),
+        opacity: clamp_opacity(f("opacity")),
+        scale: clamp_scale(f("scale")),
+        always_on_top: to_bool(f("alwaysOnTop"), d.always_on_top),
+        auto_launch: to_bool(f("autoLaunch"), d.auto_launch),
+        allow_drag: to_bool(f("allowDrag"), d.allow_drag),
+        secret_mode: to_bool(f("secretMode"), d.secret_mode),
+        headphone_mode: to_bool(f("headphoneMode"), d.headphone_mode),
+        float_notes: to_bool(f("floatNotes"), d.float_notes),
+        debug: to_bool(f("debug"), d.debug),
+        position: normalize_position(f("position")),
+        skin_ui: match f("skinUi").and_then(|v| v.as_str()) {
+            Some("doodle") => "doodle".to_string(),
+            _ => "glass".to_string(),
+        },
+        // 桌具的三个颜色：坏值一律退回默认，别让一个手滑写坏的配置带走整只猫。
+        desk_cap: to_hex_color(f("deskCap"), &d.desk_cap),
+        desk_tray: to_hex_color(f("deskTray"), &d.desk_tray),
+        desk_mouse: to_hex_color(f("deskMouse"), &d.desk_mouse),
+    }
+}
+
+/// 在现有配置上打一个补丁（设置页保存用）。
+///
+/// 合并**之后**再过一遍护栏 —— 补丁里的坏字段只会自己退回兜底值，
+/// 不会把没改的字段一起带走。
+pub fn merge_config(base: &Config, patch: &Value) -> Config {
+    let mut merged = serde_json::to_value(base).unwrap_or(Value::Null);
+    if let (Some(obj), Some(patch_obj)) = (merged.as_object_mut(), patch.as_object()) {
+        for (k, v) in patch_obj {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    sanitize_config(&merged)
+}
+
+// ---------------------------------------------------------------------------
+// 测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // -- 基础转换 ----------------------------------------------------------
+
+    #[test]
+    fn to_int_rounds_like_js() {
+        assert_eq!(to_int(Some(&json!(1657.5))), Some(1658.0));
+        // JS 的 Math.round 是「往 +∞ 靠」，Rust 的 f64::round 是「远离零」
+        assert_eq!(to_int(Some(&json!(-3.5))), Some(-3.0));
+        assert_eq!(to_int(Some(&json!(0))), Some(0.0));
+        assert_eq!(to_int(Some(&json!("1657"))), Some(1657.0));
+        assert_eq!(to_int(Some(&json!("  42 "))), Some(42.0));
+        assert_eq!(to_int(Some(&json!("abc"))), None);
+        assert_eq!(to_int(Some(&json!(""))), None);
+        assert_eq!(to_int(Some(&Value::Null)), None);
+        assert_eq!(to_int(Some(&json!({}))), None);
+    }
+
+    #[test]
+    fn to_number_keeps_decimals() {
+        assert_eq!(to_number(Some(&json!(0.5)), 1.0), 0.5);
+        assert_eq!(to_number(Some(&json!("0.25")), 1.0), 0.25);
+        assert_eq!(to_number(Some(&json!("x")), 1.0), 1.0);
+        assert_eq!(to_number(Some(&json!("")), 1.0), 1.0);
+        assert_eq!(to_number(Some(&Value::Null), 1.0), 1.0);
+    }
+
+    #[test]
+    fn to_bool_knows_that_false_is_false() {
+        assert!(to_bool(Some(&json!("yes")), false));
+        assert!(!to_bool(Some(&json!("no")), true));
+        assert!(!to_bool(Some(&json!("false")), true));
+        assert!(!to_bool(Some(&json!("off")), true));
+        assert!(!to_bool(Some(&json!(0)), true));
+        assert!(to_bool(Some(&json!(1)), false));
+        assert!(to_bool(Some(&json!(true)), false));
+        // 空串 / 认不出的字符串 → 兜底
+        assert!(to_bool(Some(&json!("")), true));
+        assert!(to_bool(Some(&json!("maybe")), true));
+        // null → 兜底（不是 false）
+        assert!(to_bool(Some(&Value::Null), true));
+    }
+
+    #[test]
+    fn hex_color_only_takes_hash_colors() {
+        assert_eq!(to_hex_color(Some(&json!("#fbfbf3")), "#000000"), "#fbfbf3");
+        assert_eq!(to_hex_color(Some(&json!("#ABC")), "#000000"), "#aabbcc");
+        assert_eq!(to_hex_color(Some(&json!("red")), "#000000"), "#000000");
+        assert_eq!(to_hex_color(Some(&json!("#12345")), "#000000"), "#000000");
+        assert_eq!(to_hex_color(Some(&Value::Null), "#000000"), "#000000");
+    }
+
+    // -- 范围 --------------------------------------------------------------
+
+    #[test]
+    fn opacity_is_clamped() {
+        assert_eq!(clamp_opacity(Some(&json!(0.5))), 0.5);
+        assert_eq!(clamp_opacity(Some(&json!(2))), 1.0);
+        assert_eq!(clamp_opacity(Some(&json!(-1))), 0.0);
+        assert_eq!(clamp_opacity(Some(&json!("x"))), 1.0);
+    }
+
+    #[test]
+    fn scale_is_positive_and_capped() {
+        assert_eq!(clamp_scale(Some(&json!(1.5))), 1.5);
+        assert_eq!(clamp_scale(Some(&json!(0))), 1.0);
+        assert_eq!(clamp_scale(Some(&json!(-2))), 1.0);
+        assert_eq!(clamp_scale(Some(&json!(99))), 3.0);
+    }
+
+    #[test]
+    fn position_must_be_an_integer_pair() {
+        let p = normalize_position(Some(&json!({ "x": 10.5, "y": 20.5 }))).unwrap();
+        assert_eq!((p.x, p.y), (11.0, 21.0));
+        assert!(normalize_position(Some(&Value::Null)).is_none());
+        assert!(normalize_position(Some(&json!("x"))).is_none());
+        assert!(normalize_position(Some(&json!({}))).is_none());
+        assert!(normalize_position(Some(&json!({ "x": "bad", "y": 1 }))).is_none());
+    }
+
+    // -- 整体行为 ----------------------------------------------------------
+
+    #[test]
+    fn dirty_config_keeps_its_good_fields() {
+        // 用户机器上那种「脏配置」：字符串透明度 + 小数位置
+        let cfg = sanitize_config(&json!({
+            "opacity": "0.85", "scale": "1.5", "alwaysOnTop": "yes",
+            "position": { "x": 100.25, "y": 1657.5 },
+            "skinUi": "doodle", "language": "zh", "allowDrag": true
+        }));
+        assert_eq!(cfg.opacity, 0.85);
+        assert_eq!(cfg.scale, 1.5);
+        assert!(cfg.always_on_top);
+        let pos = cfg.position.unwrap();
+        assert_eq!((pos.x, pos.y), (100.0, 1658.0));
+        assert_eq!(cfg.skin_ui, "doodle");
+    }
+
+    #[test]
+    fn junk_config_falls_back_per_field() {
+        let cfg = sanitize_config(&json!({
+            "opacity": "x", "scale": "abc", "alwaysOnTop": null,
+            "position": "nonsense", "skinUi": "weird", "language": "fr",
+            "globalKeys": "yes", "globalMouse": 0, "secretMode": "no",
+            "sleepMinutes": "x", "mouseJitterAmount": 5, "coat": 123
+        }));
+        assert_eq!(cfg.opacity, 1.0);
+        assert_eq!(cfg.scale, 1.0);
+        // null 表示「值丢了/坏了」，此时回落到默认值，而不是当成 false
+        // —— 否则「置顶」会被静默关掉。
+        assert!(cfg.always_on_top);
+        assert!(cfg.position.is_none());
+        assert_eq!(cfg.skin_ui, "glass");
+        assert_eq!(cfg.language, "zh");
+        assert!(cfg.global_keys);
+        assert!(!cfg.global_mouse);
+        assert!(!cfg.secret_mode);
+        assert_eq!(cfg.sleep_minutes, 2.0);
+        assert_eq!(cfg.mouse_jitter_amount, 1.0);
+        assert_eq!(cfg.coat, "123");
+    }
+
+    #[test]
+    fn one_bad_field_does_not_take_the_others_down() {
+        // ⚠️ 这是这套护栏存在的全部理由：
+        // 旧实现（serde 直接反序列化）会因为 opacity 类型不对，
+        // 把**整份**配置都丢掉，用户所有设置一起回默认值。
+        let cfg = sanitize_config(&json!({
+            "opacity": "0.85",
+            "globalKeys": false,
+            "skinId": "my-cat",
+            "scale": 1.25
+        }));
+        assert_eq!(cfg.opacity, 0.85);
+        assert!(!cfg.global_keys);
+        assert_eq!(cfg.skin_id, "my-cat");
+        assert_eq!(cfg.scale, 1.25);
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let cfg = sanitize_config(&json!({}));
+        assert_eq!(cfg.opacity, 1.0);
+        assert_eq!(cfg.scale, 1.0);
+        assert_eq!(cfg.language, "zh");
+        assert_eq!(cfg.skin_ui, "glass");
+        assert_eq!(cfg.desk_cap, "#fbfbf3");
+        assert_eq!(cfg.desk_tray, "#22231f");
+        assert!(cfg.position.is_none());
+    }
+
+    #[test]
+    fn non_object_input_does_not_panic() {
+        for raw in [json!(null), json!("abc"), json!(42), json!([])] {
+            let cfg = sanitize_config(&raw);
+            assert_eq!(cfg.opacity, 1.0);
+            assert_eq!(cfg.scale, 1.0);
+        }
+    }
+
+    #[test]
+    fn merge_keeps_untouched_fields() {
+        let base = sanitize_config(&json!({
+            "opacity": 0.5, "globalKeys": true, "skinId": "keep-me"
+        }));
+        let merged = merge_config(&base, &json!({ "scale": 1.5 }));
+        assert_eq!(merged.opacity, 0.5);
+        assert_eq!(merged.skin_id, "keep-me");
+        assert_eq!(merged.scale, 1.5);
+    }
+
+    #[test]
+    fn merge_survives_a_bad_patch() {
+        let base = sanitize_config(&json!({ "opacity": 0.5, "skinId": "keep-me" }));
+        let merged = merge_config(&base, &json!({ "opacity": "坏值" }));
+        assert_eq!(merged.opacity, 1.0); // 坏字段自己退回兜底
+        assert_eq!(merged.skin_id, "keep-me"); // 没被牵连
+    }
+
+    #[test]
+    fn merge_ignores_a_non_object_patch() {
+        let base = sanitize_config(&json!({ "opacity": 0.5 }));
+        let merged = merge_config(&base, &json!("not a patch"));
+        assert_eq!(merged.opacity, 0.5);
+    }
+}

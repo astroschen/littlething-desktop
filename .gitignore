@@ -14,6 +14,7 @@ release/
 *.rpm
 *.msi
 .omc
+CLAUDE.md
 
 # Tauri（Rust）构建产物
 #
@@ -51,10 +52,10 @@ desktop.ini
 _tmp/
 tmp/
 
-# 本地草稿区（曾经放过 _wip/，2026-12-01 已整理成 tests/）
+# 本地草稿区
 #
-# 这里的文件是「还在试验的东西」—— 不该进仓库，也会被同步脚本跳过。
-# 真测试已经挪到 tests/ 了，那边是要跟踪的。
+# 这里的文件是「还在试验的东西」—— 不该进仓库。
+# 真测试在 src-tauri/src/sanitize.rs 里（Rust 单元测试，npm test 跑）。
 _wip/
 *.tmp
 *.bak

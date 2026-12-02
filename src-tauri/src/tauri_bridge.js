@@ -25,7 +25,7 @@
   //   Tauri 的 invoke 是**并发**的 —— 连发三次，主进程那边三次命令各跑各的
   //   任务，谁先拿到锁谁先写。三行取色器连着拖，就可能出现「最后落盘的
   //   反而是第一次改的那个值」。
-  //   Electron 那边的 ipcRenderer.send 是 FIFO，天然有序，不用管。
+  //   所以这里要自己排成一条队。
   //
   // 用法：queue = queue.then(() => invoke(...))，一个接一个排队。
   let deskQueue = Promise.resolve();
