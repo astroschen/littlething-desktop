@@ -217,7 +217,7 @@ sign_app() {
     warn "这是 ad-hoc 签名，用户每次升级都得重新授予「辅助功能 / 输入监控」。配置 MACOS_SIGNING_CERT_P12_BASE64 和 MACOS_SIGNING_CERT_PASSWORD 才能保住权限。"
     step_summary "macOS 签名：ad-hoc。用户升级后需要重新授予辅助功能 / 输入监控。"
   else
-    step_summary "macOS 签名：$requirement（用户升级后权限保留）"
+    step_summary "macOS 签名：${requirement}（用户升级后权限保留）"
   fi
 }
 
