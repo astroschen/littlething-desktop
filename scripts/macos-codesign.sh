@@ -184,6 +184,10 @@ sign_with_p12() {
     "$app" "$WORK_DIR/signed.app"
   rm -rf "$app"
   mv "$WORK_DIR/signed.app" "$app"
+  # 上面 umask 077 造出来的目录是 700 —— 权限收得太紧的话，
+  # 打进 dmg 之后别的用户（或者挂载 dmg 的人）会打不开这个 app。
+  # 恢复成常规的「目录 755 / 可执行文件 755」。
+  chmod -R u+rwX,go+rX "$app"
 }
 
 sign_app() {
