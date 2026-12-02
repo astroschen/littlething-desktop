@@ -135,14 +135,69 @@ jobs:
         if: runner.os == 'Windows'
         run: tauri build --bundles nsis
 
+      # macOS 分两步：这里**只出 .app**，签名和 dmg 打包在下面两步做。
+      #
+      # 为什么不用 `tauri build --bundles dmg` 一把梭：
+      #   dmg 是 Tauri 用 hdiutil 打出来的，**在打包之前**就得把 app 签好，
+      #   否则 dmg 里装的是一份没签（或 ad-hoc 签）的 app。
+      #   所以顺序必须是：出 .app → 签名 → 自己用 hdiutil 打 dmg → 校验 dmg 里的 app。
       - name: Build (macOS)
         if: runner.os == 'macOS'
         env:
           # Apple Silicon 上的 macOS 要求二进制**至少有 ad-hoc 签名**才能跑。
           # "-" 就是 ad-hoc：不需要证书、不需要开发者账号，Gatekeeper 也不会拦
           # （本地打开时用户还是要在「系统设置 → 隐私与安全性」里点一次允许）。
+          # 真正给用户看的签名在下一步换成固定证书（见 scripts/macos-codesign.sh）。
           APPLE_SIGNING_IDENTITY: "-"
-        run: tauri build --bundles dmg
+        run: tauri build --bundles app
+
+      - name: Sign the macOS app and build the dmg
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          # 这两个 secret 是**可选**的。
+          #   配了 → 用同一张证书签名，macOS 的「辅助功能 / 输入监控」授权
+          #          能跨版本保留，用户升级后不用再把列表里的小叽删掉重加。
+          #   没配 → 退回 ad-hoc 签名，发布**照常成功**，
+          #          但用户升级后得重新授权（脚本和这一步的日志都会明确警告）。
+          #
+          # 证书只造一次：在仓库外跑
+          #   scripts/macos-codesign.sh create-cert <仓库外的目录>
+          # 然后 gh secret set MACOS_SIGNING_CERT_P12_BASE64 / MACOS_SIGNING_CERT_PASSWORD。
+          MACOS_SIGNING_CERT_P12_BASE64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          v='${{ steps.ver.outputs.version }}'
+          arch=$(uname -m)
+          # 别把 app 的名字写死 —— productName 是「小叽」，但产品名改了这里也要跟着改。
+          app_path=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' -type d -print -quit)
+          if [ -z "$app_path" ]; then
+            echo "::error::没有找到 .app（looked in src-tauri/target/release/bundle/macos/）"
+            exit 1
+          fi
+          echo "app bundle: $app_path"
+
+          echo "=== 用固定证书签名（没有证书就退回 ad-hoc）==="
+          bash scripts/macos-codesign.sh sign "$app_path"
+          requirement=$(bash scripts/macos-codesign.sh requirement "$app_path")
+          echo "$requirement"
+          if [[ "$requirement" == *cdhash* ]]; then
+            echo "::warning::这次是 ad-hoc 签名，用户升级后要重新授予「辅助功能 / 输入监控」。配置 MACOS_SIGNING_CERT_P12_BASE64 和 MACOS_SIGNING_CERT_PASSWORD 可以保住权限。"
+          fi
+
+          echo "=== 打 dmg（照着 Tauri 的样子：app + /Applications 软链）==="
+          mkdir -p dist-tauri
+          rm -rf dmg_staging
+          mkdir -p dmg_staging
+          cp -R "$app_path" dmg_staging/
+          ln -s /Applications dmg_staging/Applications
+          hdiutil create -volname "小叽" -srcfolder dmg_staging -ov -format UDZO \
+            "dist-tauri/LittleThing-Tauri-$v-$arch.dmg"
+
+          echo "=== 校验 dmg 里那个 app 确实是这么签的 ==="
+          bash scripts/macos-codesign.sh verify-artifact "dist-tauri/LittleThing-Tauri-$v-$arch.dmg" "$requirement"
+          ls -lh dist-tauri
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
@@ -178,16 +233,12 @@ jobs:
           # 别把架构写死 —— macos-latest 现在是 Apple Silicon，
           # 但 runner 换代的时候可能变。uname -m 最老实。
           arch=$(uname -m)
-          mkdir -p dist-tauri
-          shopt -s nullglob
-          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
-          if [ ${#dmgs[@]} -eq 0 ]; then
-            echo "::error::no dmg was produced (looked in src-tauri/target/release/bundle/dmg/)"
+          # dmg 已经在「Sign the macOS app and build the dmg」那一步打好了，
+          # 这里只做核对，别再从 Tauri 的 bundle 目录里搬（那个目录现在没有 dmg 了）。
+          test -f "dist-tauri/LittleThing-Tauri-$v-$arch.dmg" || {
+            echo "::error::dmg 没产出（找的是 dist-tauri/LittleThing-Tauri-$v-$arch.dmg）"
             exit 1
-          fi
-          for f in "${dmgs[@]}"; do
-            cp "$f" "dist-tauri/LittleThing-Tauri-$v-$arch.dmg"
-          done
+          }
           ls -l dist-tauri
 
       - name: Collect the artifacts (Linux)

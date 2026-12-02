@@ -61,7 +61,14 @@ _wip/
 *.bak
 
 # 设计文档
-docs
+#
+# 大部分设计文档还是本地草稿，不进仓库。
+# 但下面这两个是仓库的一部分（README / CLAUDE.md 会链过去）：
+#   docs/roadmap.md       —— 参考 KuroCat 的差距分析与路线图
+#   docs/macos-signing.md —— macOS 固定证书签名（权限跨版本保留）
+docs/*
+!docs/roadmap.md
+!docs/macos-signing.md
 
 # 宣传图的移动端竖版（1080×1440，社交平台用）
 #

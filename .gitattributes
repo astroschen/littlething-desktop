@@ -8,6 +8,11 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
+# Shell 脚本反过来：必须是 LF。
+# scripts/macos-codesign.sh 在 macOS runner 上跑，Windows 开发者本地
+# 如果是 CRLF，bash 会报 `$'\r': command not found`。
+*.sh text eol=lf
+
 # 图标和字体是二进制，明确标出来，免得被当文本做换行符转换。
 *.png binary
 *.ico binary
