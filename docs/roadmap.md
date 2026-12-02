@@ -96,7 +96,9 @@
   - ✅ 已在真实 runner 上验证（workflow_dispatch run `46852868001`，四个 job 全绿）：
     签出来的 requirement 是 `identifier "com.workbuddy.littlething.cat" and certificate leaf = H"737b219b…"`
     （**没有 cdhash** → 权限会跨版本保留），dmg 挂载后里面那个 app 也复验通过
-- [x] **A2 · 全局快捷键** —— 补缺口 #1。**代码已写完**（待提交 + CI 验证）。
+- [x] **A2 · 全局快捷键** —— 补缺口 #1。**代码已写完，CI 三平台全绿**
+  （run `46864219573`：Linux `cargo test` 26 项全过 —— 其中 11 项是快捷键单测；
+  Windows / macOS `cargo check` 通过）。
   新增 `src-tauri/src/hotkey.rs`：规则**只有一份**（解析、规范化、组合键判定都在这），
   规格串写「Ctrl+Alt+S」，可改可禁用（留空）；默认值 `Ctrl+Alt+S` = 打开设置、
   `Ctrl+Alt+H` = 显示/隐藏小猫。
@@ -111,8 +113,11 @@
     钩子照样装（不然快捷键永远是死的）。
   - 设置窗口开着且有焦点时**不触发** —— 免得用户在那两个框里敲「Ctrl+Alt+S」时自己把自己弹一遍。
   - 修饰键要**刚好**对上：规格写 `Ctrl+Alt+S`、用户又按了 Shift，就不触发。
+  - ⚠️ **目前只支持 Windows 和 macOS** —— Linux 那边的全局键盘流还没做
+    （就是下面的 A3）。所以 Linux 用户在设置页会看到「这个平台暂时不支持全局快捷键」。
 - [ ] **A3 · Linux 全局键鼠（只做 X11）** —— 补缺口 #2。
   手写 FFI 走 XRecord；Wayland 那半截先不做（要用户改用户组，代价大）。
+  做完之后 A2 的快捷键在 Linux 上也一起能用。
 - [ ] **A4 · 静默自动更新** —— 用官方 `tauri-plugin-updater`，
   校验用 GitHub Release 的 `digest` 字段。
 
@@ -146,6 +151,6 @@
 | 事项 | 状态 |
 |---|---|
 | A1 macOS 固定证书签名 | ✅ 全部完成（脚本 + CI + 证书 + secret），v1.0.8 起生效 |
-| A2 全局快捷键 | 代码已写完（待提交 + CI 三平台编译验证） |
+| A2 全局快捷键 | ✅ 代码已写完，CI 三平台全绿（run `46864219573`）；Linux 暂不支持（等 A3） |
 | B1 AI 编程伴侣 | 未开始（想法已定，优先做 Claude Code） |
 | 其它 | 见 §5 |

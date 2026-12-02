@@ -136,6 +136,10 @@ impl Shared {
     /// 用来决定「要不要把键盘钩子装上」——
     /// 用户只想用快捷键、不想看键盘浮窗时，钩子也得装，
     /// 否则快捷键永远是死的。
+    ///
+    /// ⚠️ 只在有全局键盘流的平台上有用（Windows / macOS）——
+    ///    Linux 那边的键盘流还没做，编译不到这个函数。
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn any_enabled(&self) -> bool {
         let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.set.open_settings.is_some() || st.set.toggle_pet.is_some()

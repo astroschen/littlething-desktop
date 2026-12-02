@@ -81,6 +81,8 @@
       stNeedPermHotkeyDetail: '全局快捷键要读你在别的软件里按的键，macOS 得给「输入监控」权限，小叽才认得出这个组合键。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果快捷键还是没反应，退出小叽再打开一次。',
       stUnsupported: '这个平台暂时不支持全局跟随',
       stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows 和 macOS。',
+      stUnsupportedHotkey: '这个平台暂时不支持全局快捷键',
+      stUnsupportedHotkeyDetail: '全局快捷键要读你在别的软件里按的键，目前只有 Windows 和 macOS 能做到（Linux 的全局键盘流还没做）。先用右键菜单。',
       stFailed: '全局跟随启动失败',
       stFailedDetail: '小叽没能装上系统级的输入监听。',
       // 后端返回的是**代号**（不是给人看的句子）——
@@ -165,6 +167,8 @@
       stNeedPermHotkeyDetail: 'Global shortcuts read the keys you press in other apps, so macOS needs the Input Monitoring permission before LittleThing can recognise the combination. Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the shortcut still does not respond, quit and reopen LittleThing once.',
       stUnsupported: 'Global follow is not available on this platform',
       stUnsupportedDetail: 'Global key and mouse follow currently supports Windows and macOS.',
+      stUnsupportedHotkey: 'Global shortcuts are not available on this platform',
+      stUnsupportedHotkeyDetail: 'Global shortcuts read the keys you press in other apps; only Windows and macOS can do that today (the Linux global keyboard stream is not built yet). Use the right-click menu for now.',
       stFailed: 'Global follow failed to start',
       stFailedDetail: 'LittleThing could not install the system-level input listener.',
       // Backend failures come back as machine-readable codes, not sentences —
@@ -382,6 +386,16 @@
 
     // 平台层面就不支持（Linux 之类）
     if (caps.supported === false) {
+      // 只设了快捷键的话，说清楚是**快捷键**用不了 ——
+      // 不然用户看到「全局跟随不支持」，会以为自己哪里没打开。
+      if (hotkeyOn && !cfg.globalKeys && !cfg.globalMouse) {
+        return {
+          level: 'bad',
+          title: t('stUnsupportedHotkey'),
+          detail: t('stUnsupportedHotkeyDetail'),
+          action: null
+        };
+      }
       return {
         level: 'bad',
         title: t('stUnsupported'),

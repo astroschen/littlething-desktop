@@ -4,7 +4,16 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::hotkey::{Action, HotkeySet, Modifiers, Shared};
+use crate::hotkey::{HotkeySet, Shared};
+// `Action` 只有那两个有全局键盘流的平台用得到（Windows / macOS）——
+// 别的平台留着会报「未使用的 import」。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::hotkey::Action;
+// `Modifiers` 是「修饰键状态」那套结构 —— Windows 那边自己跟踪，
+// macOS 那边从事件自带的 flags 里换算，两边都要用；
+// Linux 还没做键盘流，留着会报「未使用的 import」。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::hotkey::Modifiers;
 
 /// 触发一个快捷键动作。
 ///
@@ -15,6 +24,10 @@ use crate::hotkey::{Action, HotkeySet, Modifiers, Shared};
 ///   - 「打开设置窗口」要建 WebView2 —— 那玩意儿更慢。
 ///
 /// 所以回调里只负责**判定**，动作交给别的线程。
+///
+/// ⚠️ 只有有全局键盘流的平台用得上（Windows / macOS）——
+///    Linux 那边还没做键盘流，编译不到这个函数。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run_hotkey(app: &AppHandle, action: Action) {
     // ⚠️ 设置窗口开着而且有焦点的时候**不触发**。
     //
