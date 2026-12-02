@@ -68,8 +68,6 @@ warn() {
   echo "warning: $*" >&2
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
     echo "::warning::$*"
-  else
-    echo "warning: $*" >&2
   fi
 }
 

@@ -43,7 +43,7 @@
 |---|---|---|---|
 | **macOS 固定证书签名** | `scripts/macos-codesign.sh` + rcodesign 直接用 p12 签，requirement 固定成「证书叶子」 | ★★★★★ 消掉「每次升级都要重授权」这个最大的用户摩擦 | 低（已做，见 §5 A1） |
 | **全局快捷键** | **不用** `RegisterHotKey`，而是在已有的全局键盘流里判组合键（`input_hook.rs:427` `resolve_expression_hotkey`、`:440` `modifiers_match_expression_hotkey`），规格串走 `config.rs:114` 归一化 | ★★★★★ 补我们公开列的缺口 #1，零新增权限，Win/macOS 通吃 | 中（~150 行） |
-| **Linux 全局键鼠** | 手写 FFI：`dlopen` + 17 个自己声明的 X11/XRecord 函数 + `XRecordRange` 结构体（`input_hook.rs:4516` `pub mod linux_hook`）；Wayland 退回读 `/dev/input/event*` | ★★★★ 补缺口 #2（Linux 现在没有全局跟随）。但 Wayland 那半截要用户 `usermod -aG input`，建议**只做 X11** | 高（~800 行） |
+| **Linux 全局键鼠** | 手写 FFI：`dlopen` + 十几个自己声明的 X11/XRecord 函数类型 + `XRecordRange` 结构体（`input_hook.rs:4516` `pub mod linux_hook`）；Wayland 退回读 `/dev/input/event*` | ★★★★ 补缺口 #2（Linux 现在没有全局跟随）。但 Wayland 那半截要用户 `usermod -aG input`，建议**只做 X11** | 高（~800 行） |
 | **静默自动更新** | `updater.rs`（1,484 行）手写：WinHTTP 下载 + 纯 Rust SHA-256 校验 + 读 GitHub Release 的 `digest` 字段 | ★★★ 我们每个版本都得教用户手动下载 | 低（用官方 `tauri-plugin-updater` 就够，~100 行） |
 | **AI 编程伴侣** | 往 `~/.claude/settings.json` 合并 `PreToolUse/PostToolUse/Stop/SessionEnd` 等 hook（`lib.rs:1492-1501`），命令是 `<exe> --hook --source Claude`；配一个 MCP server（`mcp.rs`，10 个工具）；猫据此敲键盘/思考冒泡/报错炸毛/完成摇尾巴；多会话用 `session` 字段区分（`agentCompanion.ts` 的 `AgentStatusKind` + `AgentActionKind`） | ★★★★★ **最值得做的一个新功能**：我们的用户本来就是程序员，而这只猫的表现可以完全用我们自己的风格做 | 中高（Rust ~400 + 前端 ~300） |
 | **OBS 透明源 / 绿幕窗** | `obs.rs`（921 行）自己起一个 localhost HTTP + SSE 服务，Alpha 透明通道给 OBS 当浏览器源；默认关闭 | ★★★ 想让用户直播的话很有用 | 中 |
@@ -61,7 +61,7 @@
 
 | 我们的东西 | 说明 |
 |---|---|
-| **配置护栏 `sanitize.rs`** | 我们的 `config.rs` 永远不直接 `serde_json::from_str::<Config>()`：一个字段坏了只会坏它自己，不会把整份配置冲掉，也不会让「改了没反应」。他们没有这一层。 |
+| **配置护栏 `sanitize.rs`** | 我们的 `config.rs` 永远不直接 `serde_json::from_str::<Config>()`：一个字段坏了只会坏它自己，不会把整份配置冲掉，也不会让「改了没反应」。他们还是老写法（`config.rs:761`：`if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content)`）—— 一个字段不认，整份配置就没了。 |
 | **macOS 输入监控 / 辅助功能的区分诊断** | 他们的隐私模块很大，但权限诊断不如我们细（我们有 `keyboardSilent` 这种「授权拿到了但键盘还没通」的状态） |
 | **整体缩放**（只改窗口大小，不动 `camera.zoom`） | 见 `CLAUDE.md` §11；`camera.zoom` 会裁掉画面 |
 | **桌面配色独立于皮肤** | `desk_cap` / `desk_tray` / `desk_mouse` 是全局的，换毛色不换桌子 |
