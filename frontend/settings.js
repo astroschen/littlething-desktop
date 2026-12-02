@@ -140,7 +140,7 @@
       save: 'Save',
       cancel: 'Cancel',
       resetPosition: 'Reset position',
-      tip: 'Tip: press and drag the cat itself to move it (you can turn this off with "Allow dragging the cat" below); right-click the tray icon to show/hide or quit. Press Ctrl+Alt+S to open this window at any time. Global input follow only reads keys and mouse buttons/position to drive the animation; nothing is recorded, and it can be turned off anytime. Secret mode only asks the system whether the focused control is a password field; it never reads password content, and no character is shown on the on-screen keyboard while you type.',
+      tip: 'Tip: press and drag the cat itself to move it (you can turn this off with "Allow dragging the cat" below); right-click the tray icon to show/hide the cat, open the settings or quit. Global input follow only reads keys and mouse buttons/position to drive the animation; nothing is recorded, and it can be turned off anytime. Secret mode only asks the system whether the focused control is a password field; it never reads password content, and no character is shown on the on-screen keyboard while you type.',
       minutes: ' min',
       stWorking: 'Global follow is ready',
       stWorkingDetail: 'The cat will move along with your keyboard and mouse.',
