@@ -47,13 +47,14 @@
       mouseJitterAmount: '躁动强度',
       behavior: '行为',
       sleepMinutes: '入睡等待（分钟）',
-      scale: '窗口大小',
+      scale: '整体缩放（猫和桌子一起）',
       opacity: '不透明度',
       alwaysOnTop: '永远置顶',
       autoLaunch: '开机自动启动',
       allowDrag: '允许拖动猫咪',
       secretMode: '保密模式（输密码时扭头不看）',
       headphoneMode: '耳机监听（戴耳机时小猫戴耳机并飘歌词）',
+      floatNotes: '播放时飘音符（没插耳机也飘）',
       debug: '启用诊断日志',
       save: '保存',
       cancel: '取消',
@@ -65,6 +66,11 @@
       stWorkingDetail: '猫会跟着你的键盘和鼠标动。',
       stNeedPerm: 'macOS 需要「辅助功能」授权',
       stNeedPermDetail: '没有这个授权，系统不会把你在别的软件里的输入告诉小叽。点下面的按钮打开系统设置，把小叽打开开关，然后重启小叽。',
+      // 「输入监控」是另一个授权（监听键盘事件专用）。
+      // Tauri 版走原生 CGEventTap，要的是它；Electron 版走 libuiohook，要的是「辅助功能」。
+      // 写死一句会让一半的用户照着找错开关。
+      stNeedPermInput: 'macOS 需要「输入监控」授权',
+      stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开，然后重启小叽。',
       stNeedPermBtn: '打开系统设置',
       stWayland: '当前是 Wayland 会话，不支持全局跟随',
       stWaylandDetail: '你在用 Wayland 桌面会话，它出于安全考虑不告诉程序「别的窗口里发生了什么」，这是系统设计，没有办法绕开。切回 X11 会话就能用了。不受影响的部分：鼠标依然能点、能拖动猫咪，只是猫眼睛不会跟着外部光标转。',
@@ -72,6 +78,13 @@
       stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows、macOS 和 Linux(X11)。',
       stFailed: '全局跟随启动失败',
       stFailedDetail: '小叽没能装上系统级的输入监听。',
+      // 后端返回的是**代号**（不是给人看的句子）——
+      // 这个字段会被原样显示出来，英文界面下出现一段中文没法看。
+      // 代号 → 文案的映射在 errorText() 里。
+      stErrTapCreate: '系统级的输入监听装不上（CGEventTap 创建失败）',
+      stErrHookInstall: '系统级的输入监听装不上（SetWindowsHookEx 失败）',
+      stKeyboardBlocked: '键盘这一路被系统挡住了',
+      stKeyboardBlockedDetail: '监听器起来了、鼠标也在跟，但一个键盘事件都没收到。macOS 上通常是「输入监控」还没授权，或者授权之后需要重启一次小叽。鼠标跟随不受影响。',
       stDegraded: '全局跟随可能不完整',
       stDegradedDetail: '监听装上了，但系统没有授权它读取输入，功能可能不生效。',
       stOff: '全局跟随已关闭',
@@ -115,13 +128,14 @@
       mouseJitterAmount: 'Jitter strength',
       behavior: 'Behavior',
       sleepMinutes: 'Sleep after (minutes)',
-      scale: 'Window size',
+      scale: 'Overall scale (cat and desk together)',
       opacity: 'Opacity',
       alwaysOnTop: 'Always on top',
       autoLaunch: 'Launch at login',
       allowDrag: 'Allow dragging the cat',
       secretMode: 'Secret mode (look away while typing passwords)',
       headphoneMode: 'Headphone mode (wear headphones & float lyrics)',
+      floatNotes: 'Float notes while audio plays (no headphones needed)',
       debug: 'Enable diagnostic log',
       save: 'Save',
       cancel: 'Cancel',
@@ -132,6 +146,8 @@
       stWorkingDetail: 'The cat will move along with your keyboard and mouse.',
       stNeedPerm: 'macOS needs "Accessibility" permission',
       stNeedPermDetail: 'Without this permission the system will not tell LittleThing what you type in other apps. Hit the button below to open System Settings, turn LittleThing on, then restart it.',
+      stNeedPermInput: 'macOS needs "Input Monitoring" permission',
+      stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring, turn LittleThing on, then restart it.',
       stNeedPermBtn: 'Open System Settings',
       stWayland: 'This is a Wayland session — global follow is not available',
       stWaylandDetail: 'You are on a Wayland desktop session, which by design does not tell apps what happens in other windows — that is a security model, not a bug, and there is no way around it. Switch to an X11 session to enable it. What still works: the mouse can still click and drag the cat; only the cat\'s eyes will not follow the outer cursor.',
@@ -139,6 +155,12 @@
       stUnsupportedDetail: 'Global key and mouse follow currently supports Windows, macOS and Linux (X11).',
       stFailed: 'Global follow failed to start',
       stFailedDetail: 'LittleThing could not install the system-level input listener.',
+      // Backend failures come back as machine-readable codes, not sentences —
+      // they are shown verbatim, so an English UI would otherwise show Chinese.
+      stErrTapCreate: 'The system-level input listener could not be installed (CGEventTap creation failed)',
+      stErrHookInstall: 'The system-level input listener could not be installed (SetWindowsHookEx failed)',
+      stKeyboardBlocked: 'The keyboard path is blocked by the system',
+      stKeyboardBlockedDetail: 'The listener is up and the mouse is following, but not a single key event came through. On macOS this usually means "Input Monitoring" is still off, or LittleThing needs one restart after you granted it. Mouse follow is unaffected.',
       stDegraded: 'Global follow may be incomplete',
       stDegradedDetail: 'The listener is installed, but the system has not authorized it to read input, so it may not work.',
       stOff: 'Global follow is off',
@@ -150,6 +172,26 @@
   function t(key) {
     const table = I18N[cfg.language] || I18N.zh;
     return table[key] || I18N.zh[key] || key;
+  }
+
+  // 后端报的错是**代号**（tapCreateFailed / hookInstallFailed / keyboardBlocked），
+  // 不是给人看的句子 —— 因为这个字段会被原样显示在提示条里，
+  // 英文界面下出现一段中文没法看。这里把代号翻成人话。
+  //
+  // 不认识的代号原样返回（万一是别的后端写的话），别吞掉。
+  const ERROR_TEXT = {
+    tapCreateFailed: 'stErrTapCreate',
+    hookInstallFailed: 'stErrHookInstall',
+    keyboardBlocked: 'stKeyboardBlocked',
+    // Electron 那边的代号（input/index.js 的 capability()）。
+    needAccessibility: 'stNeedPerm',
+    wayland: 'stWayland',
+    unsupportedPlatform: 'stUnsupported'
+  };
+  function errorText(code) {
+    if (!code) return '';
+    const key = ERROR_TEXT[code];
+    return key ? t(key) : code;
   }
 
   // 皮肤列表来自 assets/skins.js 的 COATS —— 设置页不再维护第二份清单。
@@ -275,12 +317,22 @@
       };
     }
 
-    // macOS 缺辅助功能授权 —— 启动会「成功」但收不到事件。
-    if (caps.needsPermission) {
+    // macOS 缺系统授权 —— 启动会「成功」但收不到事件。
+    //
+    // ⚠️ 要哪一种授权，取决于走哪条后端：
+    //   Electron（libuiohook）→ 「辅助功能」
+    //   Tauri（原生 CGEventTap）→ 「输入监控」
+    // 写死一句会让一半的用户照着找错开关。
+    // ⚠️ 只在**用户真的要读键盘**的时候才提示。
+    //    只开鼠标跟随的用户不需要「输入监控」授权 ——
+    //    Electron 那边的 needsPermission 不看键盘开关，得在这里自己挡一下，
+    //    不然会被催着去开一个用不上的权限。
+    if (caps.needsPermission && cfg.globalKeys) {
+      const inputMonitor = caps.permission === 'inputMonitoring';
       return {
         level: 'warn',
-        title: t('stNeedPerm'),
-        detail: t('stNeedPermDetail'),
+        title: inputMonitor ? t('stNeedPermInput') : t('stNeedPerm'),
+        detail: inputMonitor ? t('stNeedPermInputDetail') : t('stNeedPermDetail'),
         action: { label: t('stNeedPermBtn'), kind: 'open-permission' }
       };
     }
@@ -290,8 +342,25 @@
       return {
         level: 'bad',
         title: t('stFailed'),
-        detail: st.lastError + ' — ' + t('stFailedDetail'),
+        // ⚠️ 后端给的是代号，翻译了再显示（英文界面下别冒中文）。
+        detail: errorText(st.lastError) + ' — ' + t('stFailedDetail'),
         action: null
+      };
+    }
+
+    // 键盘那一路被挡住了 ——
+    // 监听器起来了、鼠标在跟，但一个键都没收到。
+    // macOS 上最常见：授权了但 tap 没重建，或者授权之后需要重启一次小叽。
+    // 这时候**不能**说「一切正常」—— 键盘确实还是死的。
+    const stats = st.stats || {};
+    const keysWanted = cfg.globalKeys;
+    if (st.lastError === 'keyboardBlocked' ||
+        (st.running && st.degraded && keysWanted && stats.mouse > 0 && stats.key === 0)) {
+      return {
+        level: 'warn',
+        title: t('stKeyboardBlocked'),
+        detail: t('stKeyboardBlockedDetail'),
+        action: { label: t('stRecheck'), kind: 'recheck' }
       };
     }
 
@@ -416,7 +485,7 @@
   renderCoats();
   renderMySkins();
   $('coat').value = cfg.skinId || cfg.coat;
-  ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'debug']
+  ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'floatNotes', 'debug']
     .forEach(id => { $(id).checked = !!cfg[id]; });
 
   const ranges = ['sleepMinutes', 'scale', 'opacity'];
@@ -535,6 +604,19 @@
     });
   }
 
+  // 系统授权的状态变了（用户去「系统设置」里把开关打开了）——
+  // 提示条要立刻重画，不然他会一直看着「还是缺授权」，以为没生效。
+  if (api.onInputStatusChanged) {
+    api.onInputStatusChanged(() => renderInputStatus());
+  }
+
+  // 另外每 2 秒也重画一次。三个原因：
+  //   1. 事件可能在这个页面挂上监听**之前**就发过了（页面开得晚）；
+  //   2. Electron 那边的 preload 没有 onInputStatusChanged，
+  //      只能靠轮询才能看到「授权已经给了」；
+  //   3. 「收到几个键 / 几个鼠标事件」这类数字本身就在动。
+  setInterval(renderInputStatus, 2000);
+
   $('save').addEventListener('click', () => {
     const next = { ...cfg };
     // 界面风格：切的时候已经单独存过了，这里再带一遍保证一致
@@ -548,12 +630,17 @@
     const isCustom = !!skinStore.find(picked);
     next.skinId = isCustom ? picked : '';
     next.coat = isCustom ? 'jiba' : picked;
-    ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'debug']
+    ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'floatNotes', 'debug']
       .forEach(id => { next[id] = $(id).checked; });
     ranges.forEach(id => { next[id] = Number($(id).value); });
     // 躁动强度：滑杆 0..100 → 配置 0..1。
     next.mouseJitterAmount = Math.max(0, Math.min(100, Number($('mouseJitterAmount').value) || 0)) / 100;
     api.saveConfig(next);
+    // ⚠️ cfg 必须跟着更新 —— 它是设置页唯一的「当前值」。
+    //    不更新的话，用户刚勾上「全局键盘跟随」，
+    //    inputStatusState() 里读到的还是旧的 false →
+    //    「需要授权」的提示条永远不出现（或者反之，一直挂着）。
+    Object.assign(cfg, next);
     // 保存后主进程才真正启停后端，所以这时候再查一次状态才准。
     // 用 setTimeout 让主进程先把配置落定。
     setTimeout(renderInputStatus, 120);

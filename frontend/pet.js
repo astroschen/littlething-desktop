@@ -26,7 +26,14 @@
     // ⚠️ Windows 上只能判断「有没有耳机」和「耳机是不是默认输出设备」，
     //   拿不到「正在放什么歌」—— 所以飘的是音符，不是歌词。
     //   歌词那条路要系统级的 now-playing 元数据，目前只有 macOS 有。
-    headphoneMode: true
+    headphoneMode: true,
+    // 「播放时飘音符」：只要机器在出声（放音乐 / 看视频 / 网页有声音），
+    // 小猫周围就飘音符 —— **不要求插耳机**。
+    //
+    // 跟「耳机模式」的区别：戴不戴耳机只看 headphoneMode + 有没有插耳机；
+    // 飘不飘音符看的是这个开关 + 机器在不在出声。
+    // 插着耳机听歌时飘的是歌词（macOS 有 now-playing 才有），没插耳机就只飘音符。
+    floatNotes: true
   };
   let config = { ...DEFAULT, ...(api.getConfig() || {}) };
 
@@ -112,6 +119,15 @@
         mouse: config.deskMouse
       });
     }
+    // 整体缩放：猫 + 键盘 + 鼠标 + 桌子一起放大缩小。
+    //
+    // 渲染这边**不用**做任何缩放 —— 窗口按 config.scale 变大，
+    // 画布每帧跟着 stage 重设，同一片世界塞进更多像素，
+    // 每样东西自然同比放大，构图一点不变（见 cat.js 顶部那段说明）。
+    //
+    // 音符/歌词是 DOM 元素，不跟着 three.js 的相机走 ——
+    // 用一个 CSS 变量把倍数告诉样式表，字号和飘的距离自己乘上去。
+    stage.style.setProperty('--scene-scale', String(Number(config.scale) || 1));
   }
   applyConfig(config);
   api.onConfig(applyConfig);
@@ -590,7 +606,7 @@
       const y = Math.max(44, Math.round(pos.y - 4));
       el.style.left = `${x}px`;
       el.style.top = `${y}px`;
-      el.style.setProperty('--dx', `${side * (12 + Math.round(Math.random() * 14))}px`);
+      el.style.setProperty('--dx', `${side * (12 + Math.round(Math.random() * 14)) * (Number(config.scale) || 1)}px`);
       if (className === 'lyric-char') {
         el.style.setProperty('--c', CHAR_COLORS[colorIdx++ % CHAR_COLORS.length]);
         const r = Math.round((Math.random() - 0.5) * 16);
@@ -671,28 +687,34 @@
 
     function refreshHeadphones() {
       const enabled = config.headphoneMode !== false;
+      const notesOn = config.floatNotes !== false;
+      // 戴不戴耳机：只看「耳机模式开着」+「真的插了耳机」。
       const worn = !!(enabled && hpState.connected);
-      const playing = !!(worn && hpState.playing);
-      const fallbackNotes = !!(worn && !playing && hpState.audioActive);
-      if (cat.setHeadphones) cat.setHeadphones(worn, playing || fallbackNotes);
+      // 机器在不在出声：放音乐 / 看视频 / 网页有声音都算。
+      const audible = !!(hpState.playing || hpState.audioActive);
+      // 飘歌词：戴着耳机 + 在放。歌词要走 now-playing 的时间轴，要求高一点。
+      const lyricMode = !!(worn && hpState.playing);
+      // 飘音符：机器在出声 + 开关开着；正在飘歌词的时候不抢。
+      // ⚠️ 这里**不要求插耳机** —— 没插耳机时小猫照样飘音符，只是不戴耳机。
+      const noteMode = !!(notesOn && audible && !lyricMode);
+      if (cat.setHeadphones) cat.setHeadphones(worn, worn && audible);
 
-      // 正在播放音乐（如 Apple Music）时直接用当前歌词替代音符；
-      // 仅在没有识别到音乐播放但耳机有声音（如视频/网页音频）时飘音符。
-      if (fallbackNotes && !noteTimer) {
+      // 有声音就飘音符（没插耳机也在内）。
+      if (noteMode && !noteTimer) {
         noteTimer = setInterval(() => {
           const notes = ['♪', '♫', '♬'];
           noteSide = -noteSide;
           spawnFloat('note-float', notes[Math.floor(Math.random() * notes.length)], noteSide);
         }, 1100);
-      } else if (!fallbackNotes && noteTimer) {
+      } else if (!noteMode && noteTimer) {
         clearInterval(noteTimer);
         noteTimer = 0;
       }
 
-      if (playing && !lyricTimer) {
+      if (lyricMode && !lyricTimer) {
         tickLyrics();
         lyricTimer = setInterval(tickLyrics, 250);
-      } else if (!playing && lyricTimer) {
+      } else if (!lyricMode && lyricTimer) {
         clearInterval(lyricTimer);
         lyricTimer = 0;
         clearCharQueue();

@@ -940,10 +940,11 @@ fn apply_login_item(enabled: bool) {
 
 fn apply_config(app: &AppHandle, next: serde_json::Value) {
     let state = app.state::<AppState>();
-    let (cfg, hook_changed, want_keys, want_mouse) = {
+    let (cfg, hook_changed, want_keys, want_mouse, secret_enabled) = {
         let mut cfg = lock(&state.config);
         let was_keys = cfg.global_keys;
         let was_mouse = cfg.global_mouse;
+        let was_secret = cfg.secret_mode;
 
         let mut merged = serde_json::to_value(&*cfg).unwrap_or_default();
         if let (Some(base), Some(patch)) = (merged.as_object_mut(), next.as_object()) {
@@ -956,8 +957,23 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
         }
         save_config(app, &cfg);
         let changed = was_keys != cfg.global_keys || was_mouse != cfg.global_mouse;
-        (cfg.clone(), changed, cfg.global_keys, cfg.global_mouse)
+        (
+            cfg.clone(),
+            changed,
+            cfg.global_keys,
+            cfg.global_mouse,
+            !was_secret && cfg.secret_mode,
+        )
     };
+
+    // ⚠️ 保密模式是**运行中**才被打开的 → 这时候补弹一次「辅助功能」授权。
+    //    setup() 里那次 prompt 是按启动时的配置来的；
+    //    用户当时没开保密模式，那个框就没弹过，
+    //    于是 secret.rs 的 AXIsProcessTrusted() 永远返回 false ——
+    //    保密模式看着「开着」，其实一直没在探测密码框。
+    if secret_enabled {
+        input::prompt_permission_if_needed(false, true);
+    }
 
     if hook_changed {
         let mut ctrl = lock(&state.input);
@@ -984,7 +1000,35 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
     }
     if let Some(win) = app.get_webview_window("pet") {
         let (w, h) = pet_size(&cfg);
+        // 窗口变大时**以中心为锚点**长出去，位置跟着挪。
+        //
+        // 不挪的话，滑杆一动猫就朝右下角跑一大截 ——
+        // 那是「左上角钉死 + 画布变大」的必然结果
+        // （猫在画布里居中，画布一大，它相对左上角就往右下挪）。
+        //
+        // 锚在中心之后：水平方向猫正好不动（猫在画面里是居中的）；
+        // 垂直方向猫比画面中线略低，最多差 0.07 × 高度变化
+        // （1.6 倍时约 15px），看不出来。
+        let sf = win.scale_factor().unwrap_or(1.0);
+        let mut anchored = None;
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            let cur_w = size.width as f64 / sf;
+            let cur_h = size.height as f64 / sf;
+            let nx = pos.x as f64 / sf + (cur_w - w) / 2.0;
+            let ny = pos.y as f64 / sf + (cur_h - h) / 2.0;
+            anchored = Some((nx, ny));
+        }
         let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        if let Some((nx, ny)) = anchored {
+            let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
+            // 位置变了要记回配置，否则下次启动窗口又回到老地方（猫会跳一下）。
+            {
+                let mut cfg2 = lock(&state.config);
+                cfg2.position = Some(Position { x: nx, y: ny });
+                save_config(app, &cfg2);
+            }
+            *lock(&state.pet_logical_pos) = Some((nx, ny));
+        }
         let _ = win.set_always_on_top(cfg.always_on_top);
         let skin = get_worn_skin(app, &cfg.skin_id);
         let _ = app.emit("pet:skin-cache", skin);
@@ -1509,10 +1553,22 @@ fn main() {
             // 不会踩 wry#583 的死锁。
             create_menu_window(&handle);
 
-            if want_keys || want_mouse {
-                input::prompt_permission_if_needed();
+            // 只为「真要用到」的权限弹框：
+            // 全局键盘 → 「输入监控」；保密模式 → 「辅助功能」。
+            // 鼠标跟随两种都不需要。
+            //
+            // ⚠️ 这段**不能**塞进 `if want_keys || want_mouse` 里 ——
+            //    只开保密模式、不开全局跟随的用户，也需要「辅助功能」
+            //    才能探测密码框。老代码把 prompt 放在那个 if 里面，
+            //    这类用户永远拿不到授权框。
+            {
                 let state = handle.state::<AppState>();
-                lock(&state.input).start(handle.clone(), want_keys, want_mouse);
+                let want_secret = lock(&state.config).secret_mode;
+                input::prompt_permission_if_needed(want_keys, want_secret);
+
+                if want_keys || want_mouse {
+                    lock(&state.input).start(handle.clone(), want_keys, want_mouse);
+                }
             }
 
             apply_login_item(auto_launch);
@@ -1555,56 +1611,132 @@ fn main() {
                 }
             });
 
-            // 250ms secret mode probe + auto-retry input hook when Accessibility permission is granted
+            // 250ms secret mode probe + auto-retry input hook when permission is granted
             let app_secret = handle.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(250));
-                let state = app_secret.state::<AppState>();
-                let (secret_on, want_keys, want_mouse) = {
-                    let cfg = lock(&state.config);
-                    (cfg.secret_mode, cfg.global_keys, cfg.global_mouse)
-                };
-                if want_keys || want_mouse {
-                    let mut ctrl = lock(&state.input);
-                    if !ctrl.is_running() && ctrl.is_trusted() {
-                        ctrl.start(app_secret.clone(), want_keys, want_mouse);
-                    }
-                }
-                if secret_on {
-                    if let Some(res) = secret::probe_password_field() {
-                        let prev = state
-                            .last_secret_state
-                            .swap(res.is_password, Ordering::Relaxed);
-                        if prev != res.is_password {
-                            if let Some(win) = app_secret.get_webview_window("pet") {
-                                let mut dir = 1;
-                                if let (Ok(p), Ok(s), Ok(sf)) =
-                                    (win.outer_position(), win.outer_size(), win.scale_factor())
-                                {
-                                    #[cfg(target_os = "macos")]
-                                    let cx = p.x as f64 / sf + (s.width as f64 / sf) / 2.0;
-                                    #[cfg(not(target_os = "macos"))]
-                                    let cx = p.x as f64 + s.width as f64 / 2.0;
-                                    dir = if res.cursor_x >= cx { 1 } else { -1 };
+            std::thread::spawn(move || {
+                let mut tick: u32 = 0;
+                // 上一拍看到的「有没有系统授权」。用来发现「用户刚刚授权了」。
+                let mut last_perm_ok: Option<bool> = None;
+                // 连续失败了几次 → 决定退避多久（别每 250ms 重建一次 tap）。
+                let mut fail_streak: u32 = 0;
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    tick = tick.wrapping_add(1);
+                    let state = app_secret.state::<AppState>();
+                    let (secret_on, want_keys, want_mouse) = {
+                        let cfg = lock(&state.config);
+                        (cfg.secret_mode, cfg.global_keys, cfg.global_mouse)
+                    };
+                    // 权限状态变了就把新状态推给前端 ——
+                    // 用户在系统设置里把开关打开之后，设置页上的提示要立刻消失，
+                    // 不然他只会看到「还是缺授权」，以为没生效。
+                    let status_pair = {
+                        let mut ctrl = lock(&state.input);
+                        // ⚠️ 判据从 is_trusted()（辅助功能）换成了 has_permission()
+                        //    （macOS 上 = 「输入监控」）。
+                        //    辅助功能是保密模式要的，跟能不能读全局键盘是两回事；
+                        //    老代码拿它当门槛，结果「没给辅助功能 → 整个 tap 不建」。
+                        let perm_ok = ctrl.has_permission();
+                        // 用户**刚刚**在「系统设置」里给了授权。
+                        let granted_now = perm_ok && last_perm_ok == Some(false);
+                        last_perm_ok = Some(perm_ok);
+                        if want_keys || want_mouse {
+                            if granted_now {
+                                // ⚠️ 必须重建一次 hook。
+                                //    原来那条 tap 是在没授权的时候建的，macOS 不会
+                                //    让它凭空开始送键盘事件 —— 不重建的话，用户明明
+                                //    已经给了权限，键盘还是没反应。
+                                ctrl.start(app_secret.clone(), want_keys, want_mouse);
+                                fail_streak = 0;
+                            } else if !ctrl.is_running() && perm_ok {
+                                // 退避：2s → 4s → 8s → 16s → 封顶 30s。
+                                // 一直重试下去会白开一堆线程，用户又改不了什么；
+                                // 但也不能就此放弃 —— 权限随时可能给。
+                                let wait_ticks = (1u32 << fail_streak.min(4)).max(1) * 8;
+                                if tick % wait_ticks == 0 {
+                                    ctrl.start(app_secret.clone(), want_keys, want_mouse);
+                                    if ctrl.is_running() {
+                                        fail_streak = 0;
+                                    } else {
+                                        fail_streak = fail_streak.saturating_add(1);
+                                    }
                                 }
-                                let _ = app_secret.emit(
-                                    "pet:secret-state",
-                                    serde_json::json!({ "isPassword": res.is_password, "dir": dir }),
-                                );
+                            }
+                        } else {
+                            fail_streak = 0;
+                        }
+                        // ⚠️ 状态要在**重建之后**再取一次。
+                        //    不然推给前端的是「重建前」的样子：
+                        //    用户刚点完授权，看到的却是上一轮的「启动失败」红条。
+                        let changed = ctrl.status_change();
+                        // 顺手留一份完整快照 —— 下面要定期推，
+                        // 好让设置页上的统计数字（收到几个键、几个鼠标事件）是活的。
+                        (changed, ctrl.status())
+                    };
+                    // 状态有变化 → 立刻推。
+                    // 没有变化 → 每 8 拍（≈2 秒）推一次快照，
+                    // 让「收到几个键 / 几个鼠标事件」这类数字保持新鲜。
+                    let payload = match status_pair.0 {
+                        Some(st) => Some(st),
+                        None => {
+                            if tick % 8 == 0 {
+                                Some(status_pair.1)
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(status) = payload {
+                        let _ = app_secret.emit("input:status-changed", status);
+                    }
+                    if secret_on {
+                        if let Some(res) = secret::probe_password_field() {
+                            let prev = state
+                                .last_secret_state
+                                .swap(res.is_password, Ordering::Relaxed);
+                            if prev != res.is_password {
+                                if let Some(win) = app_secret.get_webview_window("pet") {
+                                    let mut dir = 1;
+                                    if let (Ok(p), Ok(s), Ok(sf)) =
+                                        (win.outer_position(), win.outer_size(), win.scale_factor())
+                                    {
+                                        #[cfg(target_os = "macos")]
+                                        let cx = p.x as f64 / sf + (s.width as f64 / sf) / 2.0;
+                                        #[cfg(not(target_os = "macos"))]
+                                        let cx = p.x as f64 + s.width as f64 / 2.0;
+                                        dir = if res.cursor_x >= cx { 1 } else { -1 };
+                                    }
+                                    let _ = app_secret.emit(
+                                        "pet:secret-state",
+                                        serde_json::json!({ "isPassword": res.is_password, "dir": dir }),
+                                    );
+                                }
                             }
                         }
                     }
                 }
             });
 
-            // Headphone + Now Playing / Lyrics polling thread
+            // Headphone + Now Playing / Lyrics + 音符 polling thread
+            //
+            // ⚠️ 两件事共用一次探测，但**开关是分开的**：
+            //   - headphone_mode：插了耳机才戴耳机、才飘歌词 → 要 now-playing（贵）
+            //   - float_notes：机器在出声就飘音符 → 只要 audio_active（便宜）
+            // 所以耳机模式关掉**不等于**可以停探测 ——
+            // 音符模式还开着的时候，得知道「现在有没有声音」。
             let app_audio = handle.clone();
             std::thread::spawn(move || {
                 let mut tick: u32 = 0;
                 loop {
-                    let hp_on = lock(&app_audio.state::<AppState>().config).headphone_mode;
-                    if hp_on {
-                        let fetch_np = tick % 2 == 0;
+                    let (hp_on, notes_on) = {
+                        let state = app_audio.state::<AppState>();
+                        let cfg = lock(&state.config);
+                        (cfg.headphone_mode, cfg.float_notes)
+                    };
+                    if hp_on || notes_on {
+                        // now-playing 只在耳机模式下取（要标题和歌词，贵）；
+                        // 音符模式用不上那些。
+                        let fetch_np = hp_on && tick % 2 == 0;
                         let next = audio::poll_headphone_state(fetch_np);
                         let st = app_audio.state::<AppState>();
                         let mut guard = lock(&st.headphone_state);
@@ -1622,7 +1754,7 @@ fn main() {
                                 guard.connected = next.connected;
                                 guard.device_name = next.device_name;
                                 guard.audio_active = next.audio_active;
-                                if !next.connected {
+                                if !next.connected || !hp_on {
                                     guard.playing = false;
                                     guard.title.clear();
                                     guard.artist.clear();
@@ -1636,7 +1768,7 @@ fn main() {
                     } else {
                         let st = app_audio.state::<AppState>();
                         let mut guard = lock(&st.headphone_state);
-                        if guard.connected {
+                        if *guard != audio::HeadphoneState::default() {
                             *guard = audio::HeadphoneState::default();
                             let snapshot = guard.clone();
                             drop(guard);

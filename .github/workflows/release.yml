@@ -4,8 +4,8 @@ name: Release
 #
 # 本仓库的 Release **只发 Tauri 版**（v2，Windows 走 WebView2、
 # macOS 走 WKWebView、Linux 走 WebKitGTK）。
-# Electron 版（v1）已经整体迁移掉了，源码不在仓库里，
-# 它最后一条 Release 是 v1.0.4。
+# Electron 版（v1）的源码还在仓库里，可以自己 `pnpm build:win` 在本地打，
+# 但这条流程不再给它打包 —— 它最后一条 Release 是 v1.0.4。
 #
 # 一共四个包：
 #   LittleThing-Tauri-Setup-<v>-x64.exe      Windows 安装包（NSIS，带 VC++ 运行时）
@@ -288,19 +288,13 @@ jobs:
           src=src-tauri/target/release/littlething-cat-desktop.exe
           test -f "$src" || { echo "::error::the exe was not produced"; exit 1; }
           cp "$src" "dist-tauri/LittleThing-Tauri-Portable-$v-x64.exe"
-          # ⚠️ build-windows-gnu.bat 自己也会往 dist-tauri 里写一份
-          #   LittleThing-<v>-x64.exe —— 内容跟上面这份**一模一样**，
-          #   只是名字不一样。不删掉的话，发布页上会出现两个 sha256 相同的包，
-          #   用户不知道该下哪个（实测 v1.0.5 就多挂了一个）。
-          rm -f "dist-tauri/LittleThing-$v-x64.exe"
           ls -l dist-tauri
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: dist-tauri-portable
-          # 只传这一个文件。就算 dist-tauri 里以后又混进别的东西，也传不上去。
-          path: dist-tauri/LittleThing-Tauri-Portable-${{ steps.ver.outputs.version }}-x64.exe
+          path: dist-tauri/*
           if-no-files-found: error
           retention-days: 7
 

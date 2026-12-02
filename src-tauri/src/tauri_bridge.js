@@ -144,6 +144,10 @@
     close: () => invoke('settings_close'),
     resetPosition: () => invoke('settings_reset_position'),
     getInputStatus: () => cache.inputStatus || {},
+    // 权限状态变了就通知设置页重画提示 ——
+    // 用户在「系统设置」里把开关打开之后，页面上的「需要授权」要立刻消失，
+    // 不然他会以为没生效。
+    onInputStatusChanged: cb => listen('input:status-changed', st => cb(st || {})),
     openInputPermissionSettings: () => invoke('input_open_permission_settings'),
     openSkinEditor: baseId => invoke('skin_open_editor', { baseId: baseId || '' }),
     openDemo: () => invoke('pet_open_demo'),

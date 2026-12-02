@@ -32,6 +32,14 @@ pub struct Config {
     pub allow_drag: bool,
     pub secret_mode: bool,
     pub headphone_mode: bool,
+    /// 播放音频/视频时小猫周围飘音符 —— **不管有没有插耳机**。
+    ///
+    /// ⚠️ 跟 `headphone_mode` 是两件事，别混：
+    ///   - `headphone_mode`：插了耳机 → 猫戴上耳机 → 飘**歌词**；
+    ///   - `float_notes`：机器在出声 → 飘**音符**。
+    /// 猫戴不戴耳机只由 `headphone_mode` + 设备决定，
+    /// 音符照飘不误 —— 没插耳机时就是「一只没戴耳机、在听歌的猫」。
+    pub float_notes: bool,
     pub debug: bool,
     pub position: Option<Position>,
     pub skin_ui: String,
@@ -67,6 +75,7 @@ impl Default for Config {
             allow_drag: true,
             secret_mode: true,
             headphone_mode: true,
+            float_notes: true,
             debug: false,
             position: None,
             skin_ui: "glass".to_string(),

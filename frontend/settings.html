@@ -153,7 +153,9 @@
     <label class="row"><span data-i18n="sleepMinutes">入睡等待（分钟）</span>
       <input id="sleepMinutes" type="range" min="1" max="10" step="0.5"><span class="val" id="sleepMinutesVal"></span>
     </label>
-    <label class="row"><span data-i18n="scale">窗口大小</span>
+    <!-- 整体缩放：猫、键盘、鼠标、桌子**一起**放大缩小。
+         窗口本身也按同一个倍数变大，所以画面构图不变，只是整个桌宠变大了。 -->
+    <label class="row"><span data-i18n="scale">整体缩放</span>
       <input id="scale" type="range" min="0.6" max="1.6" step="0.05"><span class="val" id="scaleVal"></span>
     </label>
     <label class="row"><span data-i18n="opacity">不透明度</span>
@@ -164,6 +166,8 @@
     <label class="row"><span data-i18n="allowDrag">允许拖动猫咪</span><input id="allowDrag" type="checkbox"></label>
     <label class="row"><span data-i18n="secretMode">保密模式（输密码时扭头不看）</span><input id="secretMode" type="checkbox"></label>
     <label class="row"><span data-i18n="headphoneMode">耳机监听（戴耳机时小猫戴耳机并飘歌词）</span><input id="headphoneMode" type="checkbox"></label>
+    <!-- 飘音符不再要求插耳机：机器在出声就飘，戴不戴耳机是另一回事。 -->
+    <label class="row"><span data-i18n="floatNotes">播放时飘音符（没插耳机也飘）</span><input id="floatNotes" type="checkbox"></label>
     <label class="row"><span data-i18n="debug">启用诊断日志</span><input id="debug" type="checkbox"></label>
   </div>
 

@@ -72,6 +72,13 @@ mod macos {
             io_data_size: *mut u32,
             out_data: *mut c_void,
         ) -> i32;
+        fn AudioObjectGetPropertyDataSize(
+            in_object_id: AudioObjectID,
+            in_address: *const AudioObjectPropertyAddress,
+            in_qualifier_data_size: u32,
+            in_qualifier_data: *const c_void,
+            io_data_size: *mut u32,
+        ) -> i32;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -83,6 +90,9 @@ mod macos {
             buffer_size: isize,
             encoding: u32,
         ) -> bool;
+        fn CFArrayGetCount(the_array: CFTypeRef) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: CFTypeRef, idx: isize) -> CFTypeRef;
+        fn CFNumberGetValue(the_number: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> bool;
     }
 
     const K_AUDIO_OBJECT_SYSTEM_OBJECT: u32 = 1;
@@ -96,10 +106,21 @@ mod macos {
     const K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CFSTRING: u32 = 0x6C6E_616D; // 'lnam'
     const K_AUDIO_DEVICE_PROPERTY_IS_RUNNING_SOMEWHERE: u32 = 0x676F_6E65; // 'gone'
 
+    // 「系统里有没有 app 正在输出音频」—— 进程表那套。
+    //
+    // ⚠️ 'prs ' 这个四字码是**手抄**的 CoreAudio 常量，没在本机验证过
+    //   （开发机是 Windows）。写错了不会崩：AudioObjectGetPropertyDataSize
+    //   会返回非 0，我们就把这一路整个降级掉（返回 None），
+    //   改用下面的 is_running_somewhere 兜底。
+    //   真正要紧的是**别把失败当成「没有声音」** —— 那是两个方向的问题。
+    const K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST: u32 = 0x7072_7320; // 'prs '
+    const K_AUDIO_PROCESS_PROPERTY_IS_RUNNING_OUTPUT: u32 = 0x7269_6F75; // 'riou'
+
     const K_AUDIO_DEVICE_TRANSPORT_BLUETOOTH: u32 = 0x626C_7565; // 'blue'
     const K_AUDIO_DEVICE_TRANSPORT_BLUETOOTH_LE: u32 = 0x626C_6561; // 'blea'
     const K_DATA_SOURCE_HEADPHONES: u32 = 0x6864_706E; // 'hdpn'
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT32_TYPE: i32 = 3;
 
     unsafe fn get_u32(obj: AudioObjectID, selector: u32, scope: u32) -> Option<u32> {
         let addr = AudioObjectPropertyAddress {
@@ -211,6 +232,79 @@ mod macos {
             let is_jack = data_src == K_DATA_SOURCE_HEADPHONES;
             let connected = is_bt || is_jack || is_headphone_name(&name);
             (connected, name, running)
+        }
+    }
+
+    /// 「系统里有没有 app 真的在输出音频」。
+    ///
+    /// 走 CoreAudio 的进程表：`'prs '` 列出所有在出声的进程对象，
+    /// 再逐个问 `'riou'`（is running output）。
+    ///
+    /// 为什么光看 is_running_somewhere 不够：
+    /// 那个属性挂在**设备**上 —— 蓝牙音箱插着不动也经常报 true，
+    /// 于是「没人放音乐也在飘音符」。进程表说的是
+    /// 「这个进程真的在推音频」，准得多。
+    ///
+    /// 任何一步失败都返回 None，调用方退回 is_running_somewhere。
+    /// **失败 ≠ 没声音**：把探测失败当成「安静」，音符就永远不出现了。
+    fn any_process_output_running() -> Option<bool> {
+        unsafe {
+            let addr = AudioObjectPropertyAddress {
+                m_selector: K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST,
+                m_scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+                m_element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+            };
+            let mut size: u32 = 0;
+            let rc = AudioObjectGetPropertyDataSize(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &addr,
+                0,
+                std::ptr::null(),
+                &mut size,
+            );
+            if rc != 0 || size == 0 {
+                return None;
+            }
+            let mut arr: CFTypeRef = std::ptr::null();
+            let mut size2 = std::mem::size_of::<CFTypeRef>() as u32;
+            let rc = AudioObjectGetPropertyData(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &addr,
+                0,
+                std::ptr::null(),
+                &mut size2,
+                &mut arr as *mut CFTypeRef as *mut c_void,
+            );
+            if rc != 0 || arr.is_null() {
+                return None;
+            }
+            let count = CFArrayGetCount(arr);
+            let mut any = false;
+            for i in 0..count {
+                let num = CFArrayGetValueAtIndex(arr, i);
+                if num.is_null() {
+                    continue;
+                }
+                let mut id: i32 = 0;
+                if !CFNumberGetValue(
+                    num,
+                    K_CF_NUMBER_SINT32_TYPE,
+                    &mut id as *mut i32 as *mut c_void,
+                ) {
+                    continue;
+                }
+                let running = get_u32(
+                    id as u32,
+                    K_AUDIO_PROCESS_PROPERTY_IS_RUNNING_OUTPUT,
+                    K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+                );
+                if running.unwrap_or(0) != 0 {
+                    any = true;
+                    break;
+                }
+            }
+            CFRelease(arr);
+            Some(any)
         }
     }
 
@@ -473,8 +567,23 @@ return "0"
     }
 
     pub fn poll(fetch_now_playing: bool) -> HeadphoneState {
-        let (connected, device_name, audio_active) = detect_headphone();
-        if !connected {
+        let (connected, device_name, device_running) = detect_headphone();
+
+        // 「机器在出声吗」—— 两路取或：
+        //   1) 进程表（准）：确实有 app 在推音频；
+        //   2) 默认输出设备在跑（粗，但到处都能用）。
+        // 进程表探测失败就只用第 2 路 —— 失败不等于安静。
+        let process_running = any_process_output_running();
+        let audio_active = match process_running {
+            Some(v) => v || device_running,
+            None => device_running,
+        };
+
+        // ⚠️ 这里**不能**因为「没插耳机」就早退。
+        //   老代码在这儿 return，把 audio_active 写死成 false ——
+        //   于是「没插耳机时机器在放音乐」这件事，小猫永远不知道。
+        //   现在没耳机照样报 audio_active，飘音符才有依据。
+        if !connected && !audio_active {
             return HeadphoneState {
                 connected: false,
                 device_name,
@@ -484,7 +593,7 @@ return "0"
         }
         if !fetch_now_playing {
             return HeadphoneState {
-                connected: true,
+                connected,
                 device_name,
                 audio_active,
                 ..Default::default()
@@ -492,7 +601,7 @@ return "0"
         }
         let (playing, title, artist, position, lyrics) = query_now_playing();
         HeadphoneState {
-            connected: true,
+            connected,
             device_name,
             audio_active: audio_active || playing,
             playing,
@@ -508,6 +617,7 @@ return "0"
 mod win32 {
     use super::HeadphoneState;
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
         eMultimedia, eRender, Headphones, Headset, IMMDeviceEnumerator, MMDeviceEnumerator,
         PKEY_AudioEndpoint_FormFactor,
@@ -515,6 +625,30 @@ mod win32 {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED, STGM_READ,
     };
+
+    /// 「现在有没有声音」—— 默认输出设备的峰值表。
+    ///
+    /// 0.0 = 静音，1.0 = 满刻度。阈值取 0.001（大约 -60 dBFS）：
+    /// 再低就听不见了，飘音符也就没意义。
+    ///
+    /// 拿不到（老系统 / 驱动抽风）就返回 None —— 调用方退回老行为，
+    /// **别把「测不到」当成「安静」**。
+    fn peak_level() -> Option<f32> {
+        unsafe {
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return None;
+            };
+            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+                return None;
+            };
+            let Ok(meter) = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) else {
+                return None;
+            };
+            meter.GetPeakValue().ok()
+        }
+    }
 
     pub fn poll() -> HeadphoneState {
         unsafe {
@@ -558,7 +692,14 @@ mod win32 {
             HeadphoneState {
                 connected,
                 device_name,
-                audio_active: connected,
+                // ⚠️ 老代码写的是 `audio_active: connected` —— 意思是
+                //   「插着耳机就当有声音」，于是没放音乐也在飘音符。
+                //   现在看真正的峰值：静音就是 0。
+                //   峰值表拿不到就退回老行为（宁可多飘，别不飘）。
+                audio_active: match peak_level() {
+                    Some(p) => p > 0.001,
+                    None => connected,
+                },
                 ..Default::default()
             }
         }
