@@ -316,6 +316,10 @@ littlething-desktop/
 │   └── capabilities/      # 权限声明
 ├── build-support/        # Tauri 的 Windows 打包脚本（GNU 工具链）+ 测试入口
 │
+├── docs/                 # 路线图（对标开源项目 KuroCat 的差距分析）+ macOS 签名说明
+│   ├── roadmap.md        #   想做什么、为什么、暂时不做什么
+│   └── macos-signing.md  #   macOS 固定证书签名（授权跨版本保留）
+│
 ├── CLAUDE.md             # 给 AI 协作者看的项目约定（坑都在里面）
 ├── promo/                 # 宣传图（README 里展示的那几张）
 ```
@@ -513,6 +517,11 @@ macOS 上还会固定写一份到 `~/Library/Logs/LittleThing/littlething-pet-de
 托盘里「窗口回到屏幕内」可以解决窗口跑出屏幕范围的情况。
 另外设置窗口保存后会自动关闭，重新打开即可看到最新状态。
 </details>
+
+## 路线图
+
+想做什么、暂时不做什么，都写在 [docs/roadmap.md](docs/roadmap.md) 里 ——
+包括一次对标开源项目 KuroCat 的差距分析。
 
 ## 许可
 
