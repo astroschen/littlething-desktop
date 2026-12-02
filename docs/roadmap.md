@@ -93,6 +93,9 @@
   - **证书已造好并接进仓库的 secret**（`C:\Users\jtar\.littlething-signing\`，
     证书 SHA-1 `737B219BE2064A7919245259798AC14C3B0B8FB7`），**从 v1.0.8 起生效**
   - 用户影响：v1.0.7 → v1.0.8 这一次仍需手动重加一次授权，**之后就不用再加了**
+  - ✅ 已在真实 runner 上验证（workflow_dispatch run `46852868001`，四个 job 全绿）：
+    签出来的 requirement 是 `identifier "com.workbuddy.littlething.cat" and certificate leaf = H"737b219b…"`
+    （**没有 cdhash** → 权限会跨版本保留），dmg 挂载后里面那个 app 也复验通过
 - [ ] **A2 · 全局快捷键** —— 补缺口 #1。
   在 `src-tauri/src/input.rs` 已有的按键状态上加组合键判定
   （Windows 用 `WH_KEYBOARD_LL` 的 vk + Ctrl/Alt 状态位，macOS 用 CGEvent 的 flags），

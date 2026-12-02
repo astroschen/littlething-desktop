@@ -82,6 +82,12 @@ Designated requirement: identifier "com.workbuddy.littlething.cat" and certifica
 ## 四、现在的状态
 
 - **机制已经就位**（脚本 + CI 改造都在仓库里）。
+- **已经在真实 runner 上跑通**（workflow_dispatch run `46852868001`，四个 job 全绿）：
+  签出来的 designated requirement 是
+  `identifier "com.workbuddy.littlething.cat" and certificate leaf = H"737b219b…"`
+  —— **没有 cdhash**，也就是说 macOS 会认成同一个 app，授权能跨版本保留。
+  打完的 dmg 会被挂载起来复验一遍，里面那个 app 也满足同一个 requirement，
+  校验不过就不发布。
 - **证书已配置**（2026-12-02）：仓库的 `MACOS_SIGNING_CERT_P12_BASE64` /
   `MACOS_SIGNING_CERT_PASSWORD` 两个 secret 都已设置，**从 v1.0.8 起就是固定证书签名**。
 - 证书和私钥在本机：`C:\Users\jtar\.littlething-signing\`
