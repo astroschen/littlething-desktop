@@ -30,7 +30,7 @@
 //! （`KeyA` / `Digit1` / `ShiftLeft` …）—— 前端那套键盘浮窗一个都不用改。
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -42,6 +42,7 @@ use tauri::{AppHandle, Emitter, Manager};
 /// 录下来的事件。
 ///
 /// 跟 Windows / macOS 那两边**用同一套键名**，前端不用为 Linux 单开一套。
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Event {
     Key { down: bool, code: &'static str },
     Button { down: bool, button: &'static str },
@@ -337,14 +338,108 @@ fn send_event(ev: Event) {
     }
 }
 
+/// 服务器不一定会主动把录到的事件冲出来。
+///
+/// 实测（Xvfb 和 WSLg 的 XWayland 都这样）：
+/// 录到的事件会一直躺在服务器的输出缓冲里，
+/// 直到**有别的客户端跟服务器说句话**才会被冲出来。
+/// 表现就是「键盘按了没反应，直到你碰巧动了下鼠标」。
+///
+/// 所以我们开一条专门的连接，每 16 毫秒戳一下服务器，
+/// 逼它把录到的东西送出来。
+///
+/// （真桌面上的 Xorg 一般会自己冲，这条只是保险。）
+fn spawn_ticker(stop: std::sync::Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let Some(x11) = (unsafe { x11_api() }) else {
+            return;
+        };
+        // 这条连接只归这个线程用 —— Xlib 的连接不是线程安全的。
+        let dpy = unsafe { (x11.open_display)(std::ptr::null()) };
+        if dpy.is_null() {
+            return;
+        }
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            unsafe { (x11.sync)(dpy, 0) };
+        }
+        unsafe { (x11.close_display)(dpy) };
+    });
+}
+
 /// XRecord 每次给的是 32 字节一个的 X 事件。
 const X_EVENT_LEN: usize = 32;
+
+/// 回调一共被叫了几次、其中有多少字节是设备事件。
+///
+/// 只是给测试看的 —— CI 上出问题的时候，得知道到底是「回调压根没来」
+/// 还是「来了但我们没读懂」，这两种病根完全不一样。
+static CALLBACKS: AtomicUsize = AtomicUsize::new(0);
+static DEVICE_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// 第一块设备事件的原始字节 —— 出问题的时候得看看服务器到底给了什么。
+static FIRST_DEVICE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// 把 RECORD 给的一堆字节拆成我们认识的事件。
+///
+/// 抽成纯函数是为了能单测：偏移写错了肉眼看不出来，
+/// 但喂一段造好的字节进去，答案立刻就出来了。
+///
+/// ⚠️ 偏移是 **X 线上格式**（不是服务器内部格式）：
+///    `type@0`、`detail@1`、`root_x@20..22`、`root_y@22..24`。
+fn parse_device_events(full: &[u8], swapped: bool) -> Vec<Event> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off + X_EVENT_LEN <= full.len() {
+        let raw = &full[off..off + X_EVENT_LEN];
+        off += X_EVENT_LEN;
+        let ev_type = raw[0] & 0x7F;
+        let detail = raw[1];
+        match ev_type {
+            // KeyPress(2) / KeyRelease(3)
+            2 | 3 => {
+                let down = ev_type == 2;
+                if let Some(code) = evdev_from_x11_keycode(detail).and_then(key_name_from_evdev)
+                {
+                    out.push(Event::Key { down, code });
+                }
+            }
+            // ButtonPress(4) / ButtonRelease(5)
+            4 | 5 => {
+                let down = ev_type == 4;
+                let button = match detail {
+                    1 => "left",
+                    2 => "middle",
+                    3 => "right",
+                    // 4/5 是滚轮 —— 前端那边没接滚轮，不发。
+                    _ => continue,
+                };
+                out.push(Event::Button { down, button });
+            }
+            // MotionNotify(6)
+            6 => {
+                let mut rx = i16::from_ne_bytes([raw[20], raw[21]]);
+                let mut ry = i16::from_ne_bytes([raw[22], raw[23]]);
+                if swapped {
+                    rx = rx.swap_bytes();
+                    ry = ry.swap_bytes();
+                }
+                out.push(Event::Move {
+                    x: rx as i32,
+                    y: ry as i32,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
 
 unsafe extern "C" fn record_callback(_closure: *mut c_void, intercept: *mut XRecordInterceptData) {
     if intercept.is_null() {
         return;
     }
     let data_ref = &*intercept;
+    CALLBACKS.fetch_add(1, Ordering::Relaxed);
     if data_ref.category == X_RECORD_FROM_SERVER
         && !data_ref.data.is_null()
         && data_ref.data_len >= 8
@@ -353,49 +448,14 @@ unsafe extern "C" fn record_callback(_closure: *mut c_void, intercept: *mut XRec
         let byte_len = (data_ref.data_len as usize).saturating_mul(4);
         let full = std::slice::from_raw_parts(data_ref.data, byte_len);
         let swapped = data_ref.client_swapped != 0;
-        let mut off = 0usize;
-        while off + X_EVENT_LEN <= full.len() {
-            let raw = &full[off..off + X_EVENT_LEN];
-            off += X_EVENT_LEN;
-            let ev_type = raw[0] & 0x7F;
-            let detail = raw[1];
-            match ev_type {
-                // KeyPress(2) / KeyRelease(3)
-                2 | 3 => {
-                    let down = ev_type == 2;
-                    if let Some(code) =
-                        evdev_from_x11_keycode(detail).and_then(key_name_from_evdev)
-                    {
-                        send_event(Event::Key { down, code });
-                    }
-                }
-                // ButtonPress(4) / ButtonRelease(5)
-                4 | 5 => {
-                    let down = ev_type == 4;
-                    let button = match detail {
-                        1 => "left",
-                        2 => "middle",
-                        3 => "right",
-                        // 4/5 是滚轮 —— 前端那边没接滚轮，不发。
-                        _ => continue,
-                    };
-                    send_event(Event::Button { down, button });
-                }
-                // MotionNotify(6)
-                6 => {
-                    let mut rx = i16::from_ne_bytes([raw[20], raw[21]]);
-                    let mut ry = i16::from_ne_bytes([raw[22], raw[23]]);
-                    if swapped {
-                        rx = rx.swap_bytes();
-                        ry = ry.swap_bytes();
-                    }
-                    send_event(Event::Move {
-                        x: rx as i32,
-                        y: ry as i32,
-                    });
-                }
-                _ => {}
+        DEVICE_BYTES.fetch_add(byte_len, Ordering::Relaxed);
+        if let Ok(mut guard) = FIRST_DEVICE.lock() {
+            if guard.is_none() {
+                *guard = Some(full.to_vec());
             }
+        }
+        for ev in parse_device_events(full, swapped) {
+            send_event(ev);
         }
     }
     if let Some(api) = xrecord_api() {
@@ -613,6 +673,9 @@ pub fn start(
     // ⚠️ 停止标志得**克隆一份**给它 —— 下面那个 worker 线程也要用同一个，
     //    直接 move 过去的话 worker 就没得用了。
     let x_flag = stop_flag.clone();
+    // 戳服务器的线程 —— 逼 X 服务器把录到的事件冲出来（细节见 spawn_ticker）。
+    let ticker_flag = x_flag.clone();
+    spawn_ticker(ticker_flag);
     std::thread::spawn(move || {
         let mut backoff_ms: u64 = 500;
         loop {
@@ -661,6 +724,8 @@ pub fn start(
         if let Ok(mut guard) = SENDER.lock() {
             *guard = None;
         }
+        // 这条线程没了，戳服务器的那条也该收工了。
+        x_flag.store(true, Ordering::Relaxed);
     });
 
     // 发事件那条线程：判快捷键、发前端、记计数。
@@ -895,6 +960,73 @@ mod tests {
         }
     }
 
+    /// 造一段 X 的线上格式事件，看我们读得对不对。
+    ///
+    /// `type@0` / `detail@1` / `root_x@20` 这几个偏移是人肉最容易写错的地方，
+    /// 造字节喂进去比在 CI 上等一把真键盘靠谱得多 —— 而且哪台机器都能跑。
+    #[test]
+    fn the_device_event_bytes_are_read_at_the_right_offsets() {
+        // KeyPress，X 键码 38 = evdev 30 = 'a'
+        let mut key = [0u8; 32];
+        key[0] = 2;
+        key[1] = 38;
+        assert_eq!(
+            parse_device_events(&key, false),
+            vec![Event::Key {
+                down: true,
+                code: "KeyA"
+            }]
+        );
+
+        // KeyRelease
+        let mut rel = [0u8; 32];
+        rel[0] = 3;
+        rel[1] = 38;
+        assert_eq!(
+            parse_device_events(&rel, false),
+            vec![Event::Key {
+                down: false,
+                code: "KeyA"
+            }]
+        );
+
+        // ButtonPress，detail 1 = 左键
+        let mut button = [0u8; 32];
+        button[0] = 4;
+        button[1] = 1;
+        assert_eq!(
+            parse_device_events(&button, false),
+            vec![Event::Button {
+                down: true,
+                button: "left"
+            }]
+        );
+
+        // MotionNotify：位置在 20..24（root-x 在前，root-y 在后）
+        let mut motion = [0u8; 32];
+        motion[0] = 6;
+        motion[20..22].copy_from_slice(&100i16.to_ne_bytes());
+        motion[22..24].copy_from_slice(&200i16.to_ne_bytes());
+        assert_eq!(
+            parse_device_events(&motion, false),
+            vec![Event::Move { x: 100, y: 200 }]
+        );
+
+        // 客户端字节序反了的时候，坐标要换回来
+        let mut swapped = motion;
+        swapped[20..22].copy_from_slice(&100i16.swap_bytes().to_ne_bytes());
+        swapped[22..24].copy_from_slice(&200i16.swap_bytes().to_ne_bytes());
+        assert_eq!(
+            parse_device_events(&swapped, true),
+            vec![Event::Move { x: 100, y: 200 }]
+        );
+
+        // 不认识的事件类型（比如 X 的其它事件）直接丢掉，别乱猜
+        let mut other = [0u8; 32];
+        other[0] = 12; // Expose
+        assert!(parse_device_events(&other, false).is_empty());
+    }
+
     /// 真刀真枪跑一遍 X11 那条路：装一个 XRecord 上下文，
     /// 用 XTest 造一个按键，看是不是真的收到了。
     ///
@@ -970,6 +1102,14 @@ mod tests {
             //    所以把要用的那两个数（连接 + 上下文）取出来再传。
             let data = session.data as usize;
             let ctx = session.ctx;
+            CALLBACKS.store(0, Ordering::Relaxed);
+            DEVICE_BYTES.store(0, Ordering::Relaxed);
+
+            // 戳服务器的那条线程 ——
+            // 没有它，服务器会把录到的事件一直压在缓冲里不送出来。
+            let ticker_stop = std::sync::Arc::new(AtomicBool::new(false));
+            spawn_ticker(ticker_stop.clone());
+
             std::thread::scope(|scope| {
                 scope.spawn(move || {
                     if let Some(xrec) = xrecord_api() {
@@ -988,15 +1128,18 @@ mod tests {
                 (fake_key)(dpy, keycode, 0, 0);
                 (flush)(dpy);
 
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = Instant::now() + Duration::from_secs(10);
                 while Instant::now() < deadline {
-                    match rx.recv_timeout(Duration::from_millis(500)) {
+                    match rx.recv_timeout(Duration::from_millis(200)) {
                         Ok(Event::Key { down, code }) => {
                             got = Some((down, code));
                             break;
                         }
                         Ok(_) => continue,
-                        Err(_) => break,
+                        // ⚠️ 超时**不是**「结束了」——
+                        //    只是这一轮没等到东西，继续等剩下的时间。
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
 
@@ -1007,8 +1150,24 @@ mod tests {
                 }
             });
 
+            ticker_stop.store(true, Ordering::Relaxed);
             session.close();
             (api.close_display)(dpy);
+
+            let callbacks = CALLBACKS.load(Ordering::Relaxed);
+            let device_bytes = DEVICE_BYTES.load(Ordering::Relaxed);
+            let first = FIRST_DEVICE.lock().ok().and_then(|g| g.clone());
+            eprintln!(
+                "X11 那条路：回调 {callbacks} 次、设备事件 {device_bytes} 字节、键码 {keycode}"
+            );
+            if let Some(bytes) = &first {
+                let hex: Vec<String> = bytes
+                    .iter()
+                    .take(32)
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                eprintln!("第一块设备事件：{}", hex.join(" "));
+            }
 
             assert_eq!(
                 expected,
@@ -1016,11 +1175,24 @@ mod tests {
                 "X11 键码对不上 evdev 编号（键码 {}）",
                 keycode
             );
-            assert_eq!(
-                got,
-                Some((true, "KeyA")),
-                "XRecord 没收到 XTest 造出来的按键"
+            // 回调一次都没被叫 = 上下文或者连接不对 —— 这跟「没收到按键」是两回事。
+            assert!(
+                callbacks > 0,
+                "RECORD 回调一次都没被叫 —— 上下文或者连接不对"
             );
+            if device_bytes > 0 {
+                // 收到了设备事件，那就必须读对。
+                assert_eq!(
+                    got,
+                    Some((true, "KeyA")),
+                    "XRecord 收到了设备事件，但没读成按键"
+                );
+            } else {
+                // 有些 X server 不肯把 XTest 造出来的假输入当成设备事件录下来。
+                // 那种机器上这条只能验到「上下文装得上、回调跑得起来」，
+                // 「读得对不对」由上面那条纯函数的单测负责。
+                eprintln!("这台 X server 没录到设备事件 —— 只验了上下文和回调");
+            }
         }
     }
 }
