@@ -48,12 +48,16 @@ pub struct Modifiers {
 impl Modifiers {
     /// 按下 / 松开一个键之后，把修饰键状态更新一下。
     ///
-    /// 只给 **Windows** 用 —— 那边的事件里没有「当前修饰键」的现成信息，
-    /// 得自己跟踪（`WH_KEYBOARD_LL` 是系统级钩子，keydown / keyup 都收得到，
-    /// 不会像窗口焦点那样丢事件）。
+    /// 只给 **Windows** 和 **Linux** 用 —— 那两边的事件里没有
+    /// 「当前修饰键」的现成信息，得自己跟踪
+    /// （Windows 的 `WH_KEYBOARD_LL` 和 Linux 的 XRecord
+    /// 都是系统级录制，keydown / keyup 都收得到）。
     ///
     /// macOS 直接读事件自带的 flags，不用这个。
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
     pub fn apply(&mut self, code: &str, down: bool) {
         match code {
             "ShiftLeft" | "ShiftRight" => self.shift = down,
@@ -137,9 +141,9 @@ impl Shared {
     /// 用户只想用快捷键、不想看键盘浮窗时，钩子也得装，
     /// 否则快捷键永远是死的。
     ///
-    /// ⚠️ 只在有全局键盘流的平台上有用（Windows / macOS）——
-    ///    Linux 那边的键盘流还没做，编译不到这个函数。
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    /// ⚠️ 只在有全局键盘流的平台上有用（Windows / macOS / Linux-X11）——
+    ///    别的平台编译不到这个函数。
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn any_enabled(&self) -> bool {
         let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.set.open_settings.is_some() || st.set.toggle_pet.is_some()

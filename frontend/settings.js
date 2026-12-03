@@ -80,9 +80,11 @@
       stNeedPermHotkey: '快捷键需要授权',
       stNeedPermHotkeyDetail: '全局快捷键要读你在别的软件里按的键，macOS 得给「输入监控」权限，小叽才认得出这个组合键。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果快捷键还是没反应，退出小叽再打开一次。',
       stUnsupported: '这个平台暂时不支持全局跟随',
-      stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows 和 macOS。',
+      stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows、macOS 和 Linux（X11 会话）。',
       stUnsupportedHotkey: '这个平台暂时不支持全局快捷键',
-      stUnsupportedHotkeyDetail: '全局快捷键要读你在别的软件里按的键，目前只有 Windows 和 macOS 能做到（Linux 的全局键盘流还没做）。先用右键菜单。',
+      stUnsupportedHotkeyDetail: '全局快捷键要读你在别的软件里按的键，目前 Windows、macOS 和 Linux（X11 会话）能做到。Wayland 还不支持。先用右键菜单。',
+      stWayland: 'Wayland 下暂时不支持全局跟随',
+      stWaylandDetail: 'Wayland 下 X11 的录制只能录到一半（只听得见 X11 客户端的按键），半聋比全聋更坑人，所以不做。登录界面右下角选「Ubuntu on Xorg」用 X11 会话就能用。',
       stFailed: '全局跟随启动失败',
       stFailedDetail: '小叽没能装上系统级的输入监听。',
       // 后端返回的是**代号**（不是给人看的句子）——
@@ -90,8 +92,11 @@
       // 代号 → 文案的映射在 errorText() 里。
       stErrTapCreate: '系统级的输入监听装不上（CGEventTap 创建失败）',
       stErrHookInstall: '系统级的输入监听装不上（SetWindowsHookEx 失败）',
+      stErrNoX11: '找不到 X11 显示（DISPLAY 没设，或这台机器上没跑 X11）',
+      stErrNoXtst: '系统里没装 libXtst（XRecord 录全局输入要它）：装个 libxtst6 就行',
+      stErrXRecord: 'XRecord 录不上全局输入（X 服务还没起来？）',
       stKeyboardBlocked: '键盘这一路被系统挡住了',
-      stKeyboardBlockedDetail: '监听器起来了、鼠标也在跟，但一个键盘事件都没收到。macOS 上通常是「输入监控」还没授权，或者授权之后需要重启一次小叽。鼠标跟随不受影响。',
+      stKeyboardBlockedDetail: '监听器起来了、鼠标也在跟，但一个键盘事件都没收到。macOS 上通常是「输入监控」还没授权，或者授权之后要退出小叽再打开一次。鼠标跟随不受影响。',
       stKeyboardSilent: '授权拿到了，但键盘还没通',
       stKeyboardSilentDetail: '「输入监控」已经授权了，可小叽还是一个键盘事件都没收到。macOS 上这种情况通常要退出并重开一次小叽才生效。鼠标跟随不受影响。',
       stDegraded: '全局跟随可能不完整',
@@ -166,17 +171,22 @@
       stNeedPermHotkey: 'The shortcut needs permission',
       stNeedPermHotkeyDetail: 'Global shortcuts read the keys you press in other apps, so macOS needs the Input Monitoring permission before LittleThing can recognise the combination. Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the shortcut still does not respond, quit and reopen LittleThing once.',
       stUnsupported: 'Global follow is not available on this platform',
-      stUnsupportedDetail: 'Global key and mouse follow currently supports Windows and macOS.',
+      stUnsupportedDetail: 'Global key and mouse follow currently supports Windows, macOS and Linux (X11 sessions).',
       stUnsupportedHotkey: 'Global shortcuts are not available on this platform',
-      stUnsupportedHotkeyDetail: 'Global shortcuts read the keys you press in other apps; only Windows and macOS can do that today (the Linux global keyboard stream is not built yet). Use the right-click menu for now.',
+      stUnsupportedHotkeyDetail: 'Global shortcuts read the keys you press in other apps; Windows, macOS and Linux (X11 sessions) can do that today. Wayland is not supported yet. Use the right-click menu for now.',
+      stWayland: 'Global follow is not available on Wayland',
+      stWaylandDetail: 'On Wayland, X11 recording only catches half of it (keys pressed inside X11 apps only). Half-deaf is worse than deaf, so we skip it. Pick "Ubuntu on Xorg" at the bottom right of the login screen to use an X11 session.',
       stFailed: 'Global follow failed to start',
       stFailedDetail: 'LittleThing could not install the system-level input listener.',
       // Backend failures come back as machine-readable codes, not sentences —
       // they are shown verbatim, so an English UI would otherwise show Chinese.
       stErrTapCreate: 'The system-level input listener could not be installed (CGEventTap creation failed)',
       stErrHookInstall: 'The system-level input listener could not be installed (SetWindowsHookEx failed)',
+      stErrNoX11: 'No X11 display found (DISPLAY is not set, or this machine does not run X11)',
+      stErrNoXtst: 'libXtst is missing (XRecord needs it to record global input): install libxtst6',
+      stErrXRecord: 'XRecord could not start recording global input (is the X server up?)',
       stKeyboardBlocked: 'The keyboard path is blocked by the system',
-      stKeyboardBlockedDetail: 'The listener is up and the mouse is following, but not a single key event came through. On macOS this usually means "Input Monitoring" is still off, or LittleThing needs one restart after you granted it. Mouse follow is unaffected.',
+      stKeyboardBlockedDetail: 'The listener is up and the mouse is following, but not a single key event came through. On macOS this usually means "Input Monitoring" is still off, or you need to quit and reopen LittleThing once after granting it. Mouse follow is unaffected.',
       stKeyboardSilent: 'Permission granted, but the keyboard is still silent',
       stKeyboardSilentDetail: '"Input Monitoring" is granted, yet LittleThing still receives no key events at all. On macOS this usually needs one quit-and-relaunch of LittleThing. Mouse follow is unaffected.',
       stDegraded: 'Global follow may be incomplete',
@@ -210,7 +220,14 @@
     // macOS 10.15 之前没有「输入监控」，那时监听键盘靠的是「辅助功能」。
     needAccessibilityForKeyboard: 'stNeedPerm',
     needAccessibility: 'stNeedPerm',
-    unsupportedPlatform: 'stUnsupported'
+    unsupportedPlatform: 'stUnsupported',
+    // Linux 的 Wayland 会话 —— 不是「平台不支持」，是「这个桌面环境不支持」。
+    waylandUnsupported: 'stWayland',
+    // Linux 起不来 XRecord 的几种原因。
+    noX11Display: 'stErrNoX11',
+    noX11Lib: 'stErrNoX11',
+    noXtstLib: 'stErrNoXtst',
+    xrecordUnavailable: 'stErrXRecord'
   };
   function errorText(code) {
     if (!code) return '';
@@ -384,22 +401,26 @@
     // 用户没开任何一项 → 无话可说。
     if (!cfg.globalKeys && !cfg.globalMouse && !hotkeyOn) return null;
 
-    // 平台层面就不支持（Linux 之类）
+    // 平台层面就不支持（Linux 的 Wayland 会话之类）
     if (caps.supported === false) {
+      // ⚠️ Wayland 不一样：不是「这个平台不支持」，是「这个**桌面环境**不支持」——
+      //    换个 X11 会话就能用，所以得说清楚怎么换，
+      //    不然用户看着像装错了。
+      const wayland = (caps.reason || '').indexOf('waylandUnsupported') >= 0;
       // 只设了快捷键的话，说清楚是**快捷键**用不了 ——
       // 不然用户看到「全局跟随不支持」，会以为自己哪里没打开。
       if (hotkeyOn && !cfg.globalKeys && !cfg.globalMouse) {
         return {
           level: 'bad',
-          title: t('stUnsupportedHotkey'),
-          detail: t('stUnsupportedHotkeyDetail'),
+          title: wayland ? t('stWayland') : t('stUnsupportedHotkey'),
+          detail: wayland ? t('stWaylandDetail') : t('stUnsupportedHotkeyDetail'),
           action: null
         };
       }
       return {
         level: 'bad',
-        title: t('stUnsupported'),
-        detail: t('stUnsupportedDetail'),
+        title: wayland ? t('stWayland') : t('stUnsupported'),
+        detail: wayland ? t('stWaylandDetail') : t('stUnsupportedDetail'),
         action: null
       };
     }

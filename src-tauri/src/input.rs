@@ -5,15 +5,19 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::hotkey::{HotkeySet, Shared};
-// `Action` 只有那两个有全局键盘流的平台用得到（Windows / macOS）——
+// `Action` 只有那几个有全局键盘流的平台用得到（Windows / macOS / Linux-X11）——
 // 别的平台留着会报「未使用的 import」。
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::hotkey::Action;
 // `Modifiers` 是「修饰键状态」那套结构 —— Windows 那边自己跟踪，
-// macOS 那边从事件自带的 flags 里换算，两边都要用；
-// Linux 还没做键盘流，留着会报「未使用的 import」。
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+// macOS 那边从事件自带的 flags 里换算，Linux 那边也从事件里换算，三边都要用。
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::hotkey::Modifiers;
+
+// Linux 的全局键鼠（X11 / XRecord）—— 单独一个文件，那边全是 X11 的细节。
+#[cfg(target_os = "linux")]
+#[path = "input_linux.rs"]
+mod linux;
 
 /// 触发一个快捷键动作。
 ///
@@ -25,9 +29,9 @@ use crate::hotkey::Modifiers;
 ///
 /// 所以回调里只负责**判定**，动作交给别的线程。
 ///
-/// ⚠️ 只有有全局键盘流的平台用得上（Windows / macOS）——
-///    Linux 那边还没做键盘流，编译不到这个函数。
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// ⚠️ 只有有全局键盘流的平台用得上（Windows / macOS / Linux-X11）——
+///    别的平台编译不到这个函数。
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn run_hotkey(app: &AppHandle, action: Action) {
     // ⚠️ 设置窗口开着而且有焦点的时候**不触发**。
     //
@@ -419,7 +423,37 @@ impl InputController {
                 },
             };
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            // X11 有 XRecord，能录全局输入；Wayland 录不全（只能看见 X11 客户端），
+            // 所以**如实说「不支持」**，别让用户以为是自己装错了。
+            let server = linux::display_server();
+            let x11 = server == "x11";
+            return InputStatus {
+                running: self.is_running() && x11,
+                backend: if x11 { "xrecord" } else { "none" }.to_string(),
+                last_error: last_error.clone(),
+                degraded: false,
+                want_keyboard: self.want_keyboard,
+                want_mouse: self.want_mouse,
+                stats,
+                capability: InputCapability {
+                    platform: "linux".to_string(),
+                    backend: if x11 { "xrecord" } else { "none" }.to_string(),
+                    supported: x11,
+                    reason: if x11 {
+                        String::new()
+                    } else {
+                        "waylandUnsupported".to_string()
+                    },
+                    // Linux 上没有「输入监控」那一说 —— X11 的 XRecord 不需要授权。
+                    needs_permission: false,
+                    display_server: server,
+                    permission: String::new(),
+                },
+            };
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             InputStatus {
                 running: false,
@@ -473,6 +507,10 @@ impl InputController {
         if let Some(rl) = self.run_loop.take() {
             macos::stop_run_loop(rl);
         }
+        // Linux：XRecord 那条线程阻塞在 enable 里，
+        // 得先把上下文关掉把它叫醒，否则线程退不出来。
+        #[cfg(target_os = "linux")]
+        linux::stop();
         self.want_keyboard = false;
         self.want_mouse = false;
     }
@@ -633,6 +671,41 @@ impl InputController {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            // Linux 上没有授权这一说 —— X11 的 XRecord 直接就能录。
+            // Wayland 那边起不来（只能录到 X11 客户端的一半），
+            // `linux::start` 会返回 None，如实报「不支持」。
+            let hotkey_kb = self.hotkeys.any_enabled();
+            let started = linux::start(
+                app,
+                flag,
+                want_keyboard,
+                want_mouse,
+                self.stats_key.clone(),
+                self.stats_mouse.clone(),
+                self.hotkeys.clone(),
+                hotkey_kb,
+            );
+            match started {
+                None => {
+                    self.stop_flag = None;
+                    self.last_error = "waylandUnsupported".to_string();
+                    crate::config::debug_log(
+                        "linux: 全局键鼠没起来（Wayland 会话，XRecord 只录得到 X11 客户端）",
+                    );
+                }
+                Some(s) => {
+                    if !s.ok && !s.reason.is_empty() {
+                        self.last_error = s.reason.to_string();
+                        crate::config::debug_log(&format!(
+                            "linux: 全局键鼠没起来（{}）",
+                            s.reason
+                        ));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -645,7 +718,11 @@ pub fn get_cursor_pos() -> Option<(f64, f64)> {
     {
         return win32::cursor_pos();
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        return linux::cursor_pos();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }

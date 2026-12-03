@@ -3,11 +3,14 @@ name: CI
 # 每次 push / PR 都跑一遍基本检查。
 #
 # 只做两件事：
-#   1. cargo test —— 配置护栏的单元测试（src-tauri/src/sanitize.rs）
+#   1. cargo test —— 配置护栏（src-tauri/src/sanitize.rs）和
+#      键名表 / Linux 全局键鼠（src-tauri/src/input_linux.rs）的单元测试
 #   2. cargo check —— 三个平台能不能编过
 #
 # 为什么只在 Linux 上跑测试：
 #   护栏是纯逻辑（不碰系统 API），在哪跑都一样；
+#   Linux 那边的 X11 测试要一个真的 X server（Xvfb 顶上），
+#   别的平台没有 X，跑不了；
 #   而 cargo test 要把整个 app 链起来，三个平台各编一遍要十几分钟，
 #   不值当。真正的三平台**打包**由 release.yml 在打 tag 时做。
 on:
@@ -48,6 +51,11 @@ jobs:
             libayatana-appindicator3-dev || sudo apt-get install -y --no-install-recommends libappindicator3-dev
           sudo apt-get install -y --no-install-recommends \
             librsvg2-dev patchelf xdg-utils build-essential curl wget file libxdo-dev libssl-dev
+          # Linux 全局键鼠那条路要真的连上 X server 跑一遍
+          # （src-tauri/src/input_linux.rs 里那条 XRecord 的测试）——
+          # 所以这里装一个虚拟显示（Xvfb）和 XTEST 扩展。
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libxtst6 libx11-6 libxtst-dev
 
       - name: Prepare the target directory
         shell: bash
@@ -59,7 +67,9 @@ jobs:
 
       - name: Run the unit tests
         working-directory: src-tauri
-        run: cargo test
+        # ⚠️ 用 xvfb-run 包起来 —— Linux 那条全局键鼠的路子
+        #   要一个真的 X server 才能测（没 DISPLAY 的话那条测试会自己跳过）。
+        run: xvfb-run -a cargo test
 
   check:
     name: Check ${{ matrix.name }}
