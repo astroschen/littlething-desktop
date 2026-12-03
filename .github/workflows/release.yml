@@ -263,7 +263,7 @@ jobs:
 
           # === 给安装包签名（minisign）===
           # latest.json 里要的就是这个文件的内容 —— 改名成 ASCII 的，
-          # 因为打包器给的文件名带「小吒」，GitHub 会把非 ASCII 字符吃掉。
+          # 因为打包器给的文件名带「小叽」，GitHub 会把非 ASCII 字符吃掉。
           #
           # ⚠️ 自己签（而不是让 `tauri build` 顺便产出）有两个理由：
           #   1. 签名要带版本号（--app-version）——插件的 requireSignedVersion
