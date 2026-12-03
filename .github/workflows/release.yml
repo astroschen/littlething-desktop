@@ -454,13 +454,21 @@ jobs:
             mac_sig=$(cat artifacts/updater-macos.sig)
           fi
 
-          # macOS 的架构名跟 uname -m 不一样：uname 说 arm64，插件那边叫 aarch64。
-          arch=$(uname -m)
-          case "$arch" in
-            arm64) arch=aarch64 ;;
-            x86_64) arch=x86_64 ;;
-          esac
           mac_tar=$(ls artifacts/*.app.tar.gz 2>/dev/null | head -1 || true)
+          # ⚠️ 架构要从**产物文件名**里读，不能用 `uname -m` ——
+          #   这一步跑在 Linux 的 release job 上，`uname -m` 说的是**这台 runner**
+          #   的架构（x86_64），不是 macOS 产物的架构。
+          #   v1.0.8 的清单就是在这儿写成了 darwin-x86_64，
+          #   结果 Apple Silicon 上的小叽根本找不到更新。
+          mac_arch=""
+          if [ -n "$mac_tar" ]; then
+            # 文件名形如 LittleThing-Tauri-1.0.8-arm64.app.tar.gz
+            mac_arch=$(basename "$mac_tar" | sed -E 's/.*-([^-]+)\.app\.tar\.gz$/\1/')
+          fi
+          # 插件那边的架构名：arm64 在那边叫 aarch64。
+          case "$mac_arch" in
+            arm64) mac_arch=aarch64 ;;
+          esac
 
           # 更新说明：从 CHANGELOG.md 里取当前版本那一节。
           notes=""
@@ -483,14 +491,14 @@ jobs:
             --arg win_sig "$win_sig" \
             --arg mac_url "$base/$(basename "${mac_tar:-none}")" \
             --arg mac_sig "$mac_sig" \
-            --arg mac_key "darwin-$arch" \
+            --arg mac_key "darwin-$mac_arch" \
             '{
                version: $version,
                notes: $notes,
                pub_date: $pub_date,
                platforms: (
                  (if $win_sig != "" then {"windows-x86_64": {url: $win_url, signature: $win_sig}} else {} end)
-                 + (if $mac_sig != "" then {($mac_key): {url: $mac_url, signature: $mac_sig}} else {} end)
+                 + (if $mac_sig != "" and $mac_key != "darwin-" then {($mac_key): {url: $mac_url, signature: $mac_sig}} else {} end)
                )
              }' > latest.json
 
