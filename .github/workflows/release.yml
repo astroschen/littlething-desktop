@@ -133,7 +133,26 @@ jobs:
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        run: tauri build --bundles nsis
+        shell: bash
+        env:
+          # 自动更新的签名密钥。没配的话这一步会跳过「更新包」，
+          # 发布照常成功，只是没有自动更新可用。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # 让打包器顺便产出「更新包」（安装包本身 + 它的签名）。
+          #
+          # ⚠️ 用 TAURI_CONFIG 临时打开，**不写进 tauri.conf.json** ——
+          #   写死的话，本地没有签名密钥的时候 `npm run build:win` 会直接失败
+          #   （用户只是想打个包看看，不是想发版）。
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            export TAURI_CONFIG='{"bundle":{"createUpdaterArtifacts":true}}'
+            echo "updater artifacts: on"
+          else
+            echo "::warning::没有 TAURI_SIGNING_PRIVATE_KEY —— 这一版不带自动更新"
+          fi
+          tauri build --bundles nsis
 
       # macOS 分两步：这里**只出 .app**，签名和 dmg 打包在下面两步做。
       #
@@ -166,6 +185,9 @@ jobs:
           # 然后 gh secret set MACOS_SIGNING_CERT_P12_BASE64 / MACOS_SIGNING_CERT_PASSWORD。
           MACOS_SIGNING_CERT_P12_BASE64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
           MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          # 自动更新的签名密钥（跟 Windows 那条路用的是同一对）。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           v='${{ steps.ver.outputs.version }}'
@@ -199,6 +221,27 @@ jobs:
           bash scripts/macos-codesign.sh verify-artifact "dist-tauri/LittleThing-Tauri-$v-$arch.dmg" "$requirement"
           ls -lh dist-tauri
 
+          echo "=== 打更新包（.app.tar.gz）==="
+          # ⚠️ 必须在**签名之后**打 ——
+          #   自动更新是「原地替换 .app」。新 app 还是同一张证书签的，
+          #   macOS 的「辅助功能 / 输入监控」授权才留得住；
+          #   要是拿一份没签的 app 去替换，用户的授权就白给了。
+          #
+          #   tar 里第一层必须是 .app 本身：更新插件解包时会跳过第一层路径
+          #   （tauri-plugin-updater 的 install_inner）。
+          tar -czf "dist-tauri/LittleThing-Tauri-$v-$arch.app.tar.gz" \
+            -C "$(dirname "$app_path")" "$(basename "$app_path")"
+
+          echo "=== 给更新包签名 ==="
+          rm -f dist-tauri/updater-macos.sig
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            tauri signer sign --app-version "$v" "dist-tauri/LittleThing-Tauri-$v-$arch.app.tar.gz"
+            mv "dist-tauri/LittleThing-Tauri-$v-$arch.app.tar.gz.sig" dist-tauri/updater-macos.sig
+            echo "updater signature: $(wc -c < dist-tauri/updater-macos.sig) bytes"
+          else
+            echo "::warning::没有 TAURI_SIGNING_PRIVATE_KEY —— 这一版不带自动更新"
+          fi
+
       - name: Build (Linux)
         if: runner.os == 'Linux'
         run: tauri build --bundles deb
@@ -223,6 +266,20 @@ jobs:
           ls -l dist-tauri
           test -f "dist-tauri/LittleThing-Tauri-Setup-$v-x64.exe" || {
             echo "::error::the NSIS installer was not produced"; exit 1; }
+
+          # 安装包的签名（minisign）。
+          # latest.json 里要的就是这个文件的内容 —— 改名成 ASCII 的，
+          # 因为打包器给的文件名带「小叽」，GitHub 会把非 ASCII 字符吃掉。
+          rm -f dist-tauri/updater-windows.sig
+          for f in src-tauri/target/release/bundle/nsis/*.sig; do
+            [ -e "$f" ] || continue
+            cp "$f" dist-tauri/updater-windows.sig
+          done
+          if [ -f dist-tauri/updater-windows.sig ]; then
+            echo "updater signature: $(wc -c < dist-tauri/updater-windows.sig) bytes"
+          else
+            echo "::warning::没找到安装包的 .sig —— 这一版不带自动更新"
+          fi
 
       - name: Collect the artifacts (macOS)
         if: runner.os == 'macOS'
@@ -367,10 +424,83 @@ jobs:
     if: always() && needs.build-tauri.result == 'success' && needs.build-portable.result == 'success' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      # 自动更新的清单（latest.json）。
+      #
+      # ⚠️ 为什么自己生成，不用 Tauri CLI 的：
+      #   CLI 那套要一个「更新服务器」；我们是直接用 GitHub Release 的附件当服务器，
+      #   所以这个 json 由 release job 现拼。
+      #
+      # ⚠️ 里面的 platforms 键必须是「{系统}-{架构}」：
+      #   插件先找 "{os}-{arch}-{安装器类型}"，找不到再找 "{os}-{arch}"
+      #   （tauri-plugin-updater 的 get_urls）。写错一个名字就是「target not found」。
+      - name: Build the update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          v='${{ github.ref_name }}'
+          v="${v#v}"
+          base="https://github.com/astroschen/littlething-desktop/releases/download/${{ github.ref_name }}"
+
+          win_sig=""
+          if [ -f artifacts/updater-windows.sig ]; then
+            win_sig=$(cat artifacts/updater-windows.sig)
+          fi
+          mac_sig=""
+          if [ -f artifacts/updater-macos.sig ]; then
+            mac_sig=$(cat artifacts/updater-macos.sig)
+          fi
+
+          # macOS 的架构名跟 uname -m 不一样：uname 说 arm64，插件那边叫 aarch64。
+          arch=$(uname -m)
+          case "$arch" in
+            arm64) arch=aarch64 ;;
+            x86_64) arch=x86_64 ;;
+          esac
+          mac_tar=$(ls artifacts/*.app.tar.gz 2>/dev/null | head -1 || true)
+
+          # 更新说明：从 CHANGELOG.md 里取当前版本那一节。
+          notes=""
+          if [ -f CHANGELOG.md ]; then
+            notes=$(awk -v want="## v$v" '
+              $0 == want { inside=1; next }
+              inside && /^## / { exit }
+              inside { print }
+            ' CHANGELOG.md | sed '/^[[:space:]]*$/d')
+          fi
+          if [ -z "$notes" ]; then
+            notes="小叽 $v —— 详见发布页的更新说明。"
+          fi
+
+          jq -n \
+            --arg version "$v" \
+            --arg notes "$notes" \
+            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg win_url "$base/LittleThing-Tauri-Setup-$v-x64.exe" \
+            --arg win_sig "$win_sig" \
+            --arg mac_url "$base/$(basename "${mac_tar:-none}")" \
+            --arg mac_sig "$mac_sig" \
+            --arg mac_key "darwin-$arch" \
+            '{
+               version: $version,
+               notes: $notes,
+               pub_date: $pub_date,
+               platforms: (
+                 (if $win_sig != "" then {"windows-x86_64": {url: $win_url, signature: $win_sig}} else {} end)
+                 + (if $mac_sig != "" then {($mac_key): {url: $mac_url, signature: $mac_sig}} else {} end)
+               )
+             }' > latest.json
+
+          cat latest.json
+          if [ "$(jq -r '.platforms | length' latest.json)" = "0" ]; then
+            echo "::warning::没生成任何平台的更新信息 —— 这一版不带自动更新"
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -384,3 +514,5 @@ jobs:
             artifacts/*.exe
             artifacts/*.dmg
             artifacts/*.deb
+            artifacts/*.app.tar.gz
+            latest.json

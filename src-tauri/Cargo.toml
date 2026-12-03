@@ -12,6 +12,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-single-instance = "2"
+# 自动更新（路线图 A4）。
+#   updater 负责「查有没有新版本 / 下载 / 校验签名 / 装上去」。
+#   装完之后把程序重启起来这件事**不用** process 插件 ——
+#   Tauri 核心就有 AppHandle::request_restart()，
+#   而我们是从 Rust 侧调它的（前端没有打包工具，用不了 JS 那套 relaunch），
+#   所以少一个依赖。
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

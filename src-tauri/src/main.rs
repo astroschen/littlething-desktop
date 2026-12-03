@@ -6,6 +6,7 @@ mod hotkey;
 mod input;
 mod sanitize;
 mod secret;
+mod updater;
 
 use config::{
     debug_log, get_worn_skin, load_config, read_skins, save_config, tr, write_skins, Config,
@@ -144,6 +145,7 @@ fn context_menu_items(lang: &str) -> Vec<MenuItem> {
         MenuItem { kind: "item", label: Some(tr(lang, "togglePet")), action: Some("toggle-pet") },
         MenuItem { kind: "item", label: Some(tr(lang, "settings")), action: Some("settings") },
         MenuItem { kind: "item", label: Some(tr(lang, "resetPosition")), action: Some("reset-position") },
+        MenuItem { kind: "item", label: Some(tr(lang, "checkUpdate")), action: Some("check-update") },
         MenuItem { kind: "separator", label: None, action: None },
         MenuItem { kind: "item", label: Some(tr(lang, "quit")), action: Some("quit") },
     ]
@@ -226,6 +228,9 @@ fn build_init_script(
         "openPayload": open_payload,
         "windowLabel": window_label,
         "headphoneState": headphone_state,
+        // 应用版本号。设置页的「当前版本 x.y.z」要用 ——
+        // 配置里没有这个字段，前端自己也不知道跑的是哪一版。
+        "appVersion": app.package_info().version.to_string(),
     });
     format!("window.__LT_CACHE__ = {};\n{}", cache, BRIDGE_JS)
 }
@@ -276,9 +281,21 @@ fn create_pet_window(app: &AppHandle) {
 }
 
 fn create_settings_window(app: &AppHandle) {
+    create_settings_window_with(app, None)
+}
+
+/// 开设置页。带 open_payload 的话，顺手把那件事也办了。
+///
+/// ⚠️ 设置页**整个生命周期只建一次**（跟菜单窗口一样），
+///    所以「已经开着」的时候不能只 show —— 得把 payload 送进去，
+///    否则托盘里的「检查更新」点了没反应。
+fn create_settings_window_with(app: &AppHandle, open_payload: Option<serde_json::Value>) {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
         let _ = win.set_focus();
+        if let Some(payload) = open_payload {
+            let _ = win.emit("settings:open", payload);
+        }
         return;
     }
     let state = app.state::<AppState>();
@@ -287,7 +304,7 @@ fn create_settings_window(app: &AppHandle) {
         let t = if cfg.skin_ui == "doodle" { "doodle" } else { "glass" };
         (t, tr(&cfg.language, "settingsTitle"))
     };
-    let init_js = build_init_script(app, "settings", None);
+    let init_js = build_init_script(app, "settings", open_payload);
     let url = format!("settings.html?theme={}", theme);
     // ⚠️ 建窗口必须放到独立线程上：同步 command 跑在 UI 线程上，
     //    在那儿建 WebView2 会踩 wry#583 的死锁，整个程序卡住。
@@ -1385,6 +1402,7 @@ fn menu_pick(app: AppHandle, action: String) {
         "toggle-pet" => toggle_pet(&app),
         "settings" => create_settings_window(&app),
         "reset-position" => bring_pet_on_screen(&app),
+        "check-update" => create_settings_window_with(&app, Some(serde_json::json!({ "checkUpdate": true }))),
         "quit" => pet_quit(app),
         _ => {}
     }
@@ -1393,6 +1411,27 @@ fn menu_pick(app: AppHandle, action: String) {
 #[tauri::command]
 fn menu_close(app: AppHandle) {
     close_context_menu(&app);
+}
+
+// ==================== 自动更新 ====================
+
+/// 问服务器有没有新版本。
+///
+/// 返回值见 updater::UpdateInfo。
+/// 「支不支持」这件事由后端说了算 —— Linux 我们不发能自动装的包，
+/// 前端不该自己猜平台。
+#[tauri::command]
+async fn updater_check(app: AppHandle) -> Result<updater::UpdateInfo, String> {
+    updater::check(&app).await
+}
+
+/// 下载并安装新版本。
+///
+/// ⚠️ 这条命令会**换掉用户机器上装着的程序**。
+///    只有用户在设置页点了「下载并安装」才会走到这里。
+#[tauri::command]
+async fn updater_install(app: AppHandle) -> Result<(), String> {
+    updater::install(&app).await
 }
 
 // ==================== 托盘 / 睡眠唤醒 ====================
@@ -1531,6 +1570,12 @@ fn main() {
                 let _ = win.show();
             }
         }))
+        // 自动更新。公钥和服务器地址在 tauri.conf.json 的 plugins.updater 里。
+        //
+        // ⚠️ 这个插件**必须注册**，哪怕暂时没人点「检查更新」——
+        //   不注册的话 `app.updater()` 直接返回 Err，
+        //   前端会看到一句莫名其妙的「检查失败」。
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             config: Mutex::new(Config::default()),
             input: Mutex::new(InputController::new()),
@@ -1575,6 +1620,8 @@ fn main() {
             menu_get_items,
             menu_pick,
             menu_close,
+            updater_check,
+            updater_install,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

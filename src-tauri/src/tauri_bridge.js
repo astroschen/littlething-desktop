@@ -6,7 +6,8 @@
     inputStatus: {},
     menuItems: [],
     openPayload: null,
-    windowLabel: ''
+    windowLabel: '',
+    appVersion: ''
   };
 
   function invoke(cmd, args) {
@@ -173,6 +174,23 @@
     openSkinEditor: baseId => invoke('skin_open_editor', { baseId: baseId || '' }),
     openDemo: () => invoke('pet_open_demo'),
     onSkinsChanged: cb => listen('settings:skins-changed', () => cb()),
+    // ---- 自动更新 ----
+    //
+    // ⚠️ 检查更新**只在用户点了按钮之后**才发生 ——
+    //   小叽是常驻桌宠，开机就联网问版本号太吵了。
+    getAppVersion: () => cache.appVersion || '',
+    checkUpdate: () => invokeForResult('updater_check'),
+    installUpdate: () => invokeForResult('updater_install'),
+    onUpdateProgress: cb => listen('updater:progress', p => cb(p || {})),
+    // 设置页已经被开着了的时候，托盘里的「检查更新」要把这件事送进来。
+    onOpen: cb => {
+      if (cache.openPayload) {
+        const p = cache.openPayload;
+        cache.openPayload = null;
+        queueMicrotask(() => cb(p));
+      }
+      listen('settings:open', payload => cb(payload || {}));
+    },
     getSkins: () => cache.skins || '',
     saveSkins: text => {
       cache.skins = String(text || '');

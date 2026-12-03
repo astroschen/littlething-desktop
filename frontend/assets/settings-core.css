@@ -108,7 +108,7 @@ button:disabled { opacity: .45; cursor: default; }
   padding: 9px 12px; font-size: 12.5px; line-height: 1.55; display: none; }
 .inputStatus.show { display: block; }
 .inputStatus .st-title { font-weight: 700; margin-bottom: 2px; }
-.inputStatus .st-detail { }
+.inputStatus .st-detail { white-space: pre-wrap; }
 .inputStatus button { margin-top: 8px; font-size: 12px; padding: 5px 12px; }
 /* 状态条里的小圆点，一眼看出好坏 */
 .inputStatus .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;

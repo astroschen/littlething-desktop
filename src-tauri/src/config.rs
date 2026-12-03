@@ -106,6 +106,7 @@ pub fn tr(lang: &str, key: &str) -> &'static str {
         "togglePet" => if en { "Show / Hide LittleThing" } else { "显示 / 隐藏 小叽" },
         "settings" => if en { "Settings…" } else { "设置…" },
         "resetPosition" => if en { "Bring Window On Screen" } else { "窗口回到屏幕内" },
+        "checkUpdate" => if en { "Check for Updates…" } else { "检查更新…" },
         "quit" => if en { "Quit" } else { "退出" },
         _ => "",
     }

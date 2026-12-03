@@ -28,5 +28,19 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "//": "公钥是 minisign 公钥（base64）。改了它，已发布的更新包就装不上了。",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwMjU4OTFBNkQ2MzE1ODEKUldTQkZXTnRHb2tsOExtNHc1OXI5K3FNSCsxNUxRUUlLWExWQXgxQ0d4Z1FtZjN5L3kwdzc2MnMK",
+      "//2": "latest.json 挂在最新那条 Release 上（release job 生成）。",
+      "endpoints": [
+        "https://github.com/astroschen/littlething-desktop/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
+    }
   }
 }

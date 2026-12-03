@@ -103,7 +103,28 @@
       stDegradedDetail: '监听装上了，但系统没有授权它读取输入，功能可能不生效。',
       stOff: '全局跟随已关闭',
       stOffDetail: '打开上面的开关，小叽才会跟着你的键盘和鼠标动。',
-      stRecheck: '重新检测'
+      stRecheck: '重新检测',
+      // 自动更新
+      update: '更新',
+      updateCurrent: '当前版本',
+      updateCheck: '检查更新',
+      updateCheckBtn: '检查更新',
+      updateChecking: '正在检查…',
+      updateUpToDate: '已经是最新版本了',
+      updateUpToDateDetail: '当前版本 {v}，没什么要装的。',
+      updateAvailable: '有新版本',
+      updateAvailableDetail: '{v} 已经放出来了。装之前可以先看看下面这段更新说明。',
+      updateInstall: '下载并安装',
+      updateDownloading: '正在下载…',
+      updateDownloadingDetail: '已经下了 {done}{total}',
+      updateInstalling: '正在安装…',
+      updateInstalled: '装好了，正在重新打开小叽…',
+      updateUnsupported: '这个系统暂时不支持自动更新',
+      updateUnsupportedDetail: 'Windows 和 macOS 能自动更新；Linux 这边我们发的是 deb，装到系统目录要管理员权限，暂不支持自动更新 —— 到发布页手动下就行。',
+      updateFailed: '检查失败',
+      updateFailedDetail: '连不上更新服务器，或者下载包没通过签名校验。稍后再试一次，或者到发布页手动下载。',
+      updateNotes: '更新说明',
+      updateBytes: ' {n}'
     },
     en: {
       title: 'LittleThing · Desktop Pet Settings',
@@ -193,7 +214,28 @@
       stDegradedDetail: 'The listener is installed, but the system has not authorized it to read input, so it may not work.',
       stOff: 'Global follow is off',
       stOffDetail: 'Turn on the switch above for the cat to follow your keyboard and mouse.',
-      stRecheck: 'Re-check'
+      stRecheck: 'Re-check',
+      // Auto update
+      update: 'Update',
+      updateCurrent: 'Current version',
+      updateCheck: 'Check for updates',
+      updateCheckBtn: 'Check',
+      updateChecking: 'Checking…',
+      updateUpToDate: 'You are up to date',
+      updateUpToDateDetail: '{v} is the latest version — nothing to install.',
+      updateAvailable: 'A new version is out',
+      updateAvailableDetail: '{v} has been released. Read the notes below before installing.',
+      updateInstall: 'Download and install',
+      updateDownloading: 'Downloading…',
+      updateDownloadingDetail: 'Downloaded {done}{total}',
+      updateInstalling: 'Installing…',
+      updateInstalled: 'Installed — reopening LittleThing…',
+      updateUnsupported: 'Automatic updates are not available on this system',
+      updateUnsupportedDetail: 'Windows and macOS can update themselves. On Linux we ship a .deb, which needs administrator rights to install, so automatic updates are not available there — grab it from the releases page instead.',
+      updateFailed: 'The check failed',
+      updateFailedDetail: 'Could not reach the update server, or the downloaded package failed the signature check. Try again later, or download it from the releases page.',
+      updateNotes: 'Release notes',
+      updateBytes: ' {n}'
     }
   };
 
@@ -817,4 +859,113 @@
 
   $('cancel').addEventListener('click', () => api.close());
   $('resetPosition').addEventListener('click', () => api.resetPosition());
+
+  // ---------- 自动更新 ----------
+  //
+  // ⚠️ 只在用户点了「检查更新」之后才联网。
+  //   小叽是常驻桌宠，开机就偷偷去问版本号不合适。
+  const updateBox = $('updateStatus');
+  const updateTitle = $('updateStatusTitle');
+  const updateDetail = $('updateStatusDetail');
+  const updateInstallBtn = $('updateInstall');
+  const updateCheckBtn = $('updateCheck');
+  let updateInfo = null;
+
+  function showUpdate(level, title, detail, installLabel) {
+    if (!updateBox) return;
+    updateBox.classList.add('show');
+    updateBox.classList.remove('ok', 'warn', 'bad');
+    if (level) updateBox.classList.add(level);
+    updateTitle.textContent = title;
+    updateDetail.textContent = detail || '';
+    if (installLabel) {
+      updateInstallBtn.hidden = false;
+      updateInstallBtn.textContent = installLabel;
+    } else {
+      updateInstallBtn.hidden = true;
+    }
+  }
+
+  function fmtBytes(n) {
+    if (n === null || n === undefined) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  // 文案里的 {v}、{done} 这种占位符。
+  function fill(text, vars) {
+    return String(text || '').replace(/\{(\w+)\}/g, (m, k) =>
+      (vars && vars[k] !== undefined && vars[k] !== null) ? String(vars[k]) : m);
+  }
+
+  async function checkUpdate() {
+    if (!api.checkUpdate || !updateCheckBtn) return;
+    updateInstallBtn.hidden = true;
+    updateInfo = null;
+    updateCheckBtn.disabled = true;
+    showUpdate('warn', t('updateChecking'), '');
+    try {
+      const info = await api.checkUpdate();
+      updateInfo = info || null;
+      if (!info || !info.supported) {
+        showUpdate('warn', t('updateUnsupported'), t('updateUnsupportedDetail'));
+      } else if (!info.available) {
+        showUpdate('ok', t('updateUpToDate'),
+          fill(t('updateUpToDateDetail'), { v: info.current_version }));
+      } else {
+        const notes = String(info.notes || '').trim();
+        const detail = fill(t('updateAvailableDetail'), { v: info.version });
+        showUpdate('warn', t('updateAvailable'),
+          notes ? detail + '\n\n' + t('updateNotes') + '\n' + notes : detail,
+          t('updateInstall'));
+      }
+    } catch (err) {
+      console.error('update: check failed', err);
+      showUpdate('bad', t('updateFailed'), t('updateFailedDetail'));
+    } finally {
+      updateCheckBtn.disabled = false;
+    }
+  }
+
+  if (updateCheckBtn) updateCheckBtn.addEventListener('click', checkUpdate);
+
+  if (updateInstallBtn) {
+    updateInstallBtn.addEventListener('click', async () => {
+      updateInstallBtn.disabled = true;
+      showUpdate('warn', t('updateDownloading'), '');
+      try {
+        await api.installUpdate();
+        // Windows 上装完程序自己退出了，走不到这行；
+        // macOS 上后端会重启小叽。留一句提示算是兜底。
+        showUpdate('ok', t('updateInstalled'), '');
+      } catch (err) {
+        console.error('update: install failed', err);
+        showUpdate('bad', t('updateFailed'), t('updateFailedDetail'));
+        updateInstallBtn.disabled = false;
+      }
+    });
+  }
+
+  if (api.onUpdateProgress) {
+    api.onUpdateProgress(p => {
+      if (!p || !p.downloaded) return;
+      const done = fmtBytes(p.downloaded);
+      const total = p.total ? ' / ' + fmtBytes(p.total) : '';
+      showUpdate('warn', t('updateDownloading'),
+        fill(t('updateDownloadingDetail'), { done, total }));
+    });
+  }
+
+  // 托盘里的「检查更新」：设置页已经开着的时候，主进程会把这件事送进来。
+  if (api.onOpen) {
+    api.onOpen(p => {
+      if (p && p.checkUpdate) checkUpdate();
+    });
+  }
+
+  // 当前版本号 —— 配置里没有这个字段，前端自己不知道跑的是哪一版。
+  if (api.getAppVersion && $('updateCurrent')) {
+    $('updateCurrent').textContent = api.getAppVersion() || '—';
+  }
 })();
