@@ -131,28 +131,17 @@ jobs:
             libxdo-dev \
             libssl-dev
 
+      # ⚠️ 这一步**必须用默认 shell（pwsh），不能用 bash** ——
+      #   Git Bash 会把 `/usr/bin` 塞在 PATH 最前面，而 Git for Windows 自带一个
+      #   叫 `link.exe` 的 coreutils 小工具（给 `ln -s` 用的）。
+      #   cargo 找链接器时按 PATH 顺序挑，就挑中了它 ——
+      #   拿 coreutils 的 link 去链接 Rust 的 build script，
+      #   报 `/usr/bin/link: extra operand ...`，连 proc-macro2 都编不出来
+      #   （v1.0.8 的第一次 CI 就是这么挂的：三个 job 里只有 Windows 红了）。
+      #   MSVC 的 link.exe 在 pwsh 的 PATH 里才排在前面。
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        shell: bash
-        env:
-          # 自动更新的签名密钥。没配的话这一步会跳过「更新包」，
-          # 发布照常成功，只是没有自动更新可用。
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          # 让打包器顺便产出「更新包」（安装包本身 + 它的签名）。
-          #
-          # ⚠️ 用 TAURI_CONFIG 临时打开，**不写进 tauri.conf.json** ——
-          #   写死的话，本地没有签名密钥的时候 `npm run build:win` 会直接失败
-          #   （用户只是想打个包看看，不是想发版）。
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            export TAURI_CONFIG='{"bundle":{"createUpdaterArtifacts":true}}'
-            echo "updater artifacts: on"
-          else
-            echo "::warning::没有 TAURI_SIGNING_PRIVATE_KEY —— 这一版不带自动更新"
-          fi
-          tauri build --bundles nsis
+        run: tauri build --bundles nsis
 
       # macOS 分两步：这里**只出 .app**，签名和 dmg 打包在下面两步做。
       #
@@ -249,6 +238,11 @@ jobs:
       - name: Collect the artifacts (Windows)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          # 更新包的签名密钥。没配的话这一版就不带自动更新
+          # （发布照常成功，只是没有更新包可用）。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           v='${{ steps.ver.outputs.version }}'
@@ -267,18 +261,21 @@ jobs:
           test -f "dist-tauri/LittleThing-Tauri-Setup-$v-x64.exe" || {
             echo "::error::the NSIS installer was not produced"; exit 1; }
 
-          # 安装包的签名（minisign）。
+          # === 给安装包签名（minisign）===
           # latest.json 里要的就是这个文件的内容 —— 改名成 ASCII 的，
-          # 因为打包器给的文件名带「小叽」，GitHub 会把非 ASCII 字符吃掉。
+          # 因为打包器给的文件名带「小吒」，GitHub 会把非 ASCII 字符吃掉。
+          #
+          # ⚠️ 自己签（而不是让 `tauri build` 顺便产出）有两个理由：
+          #   1. 签名要带版本号（--app-version）——插件的 requireSignedVersion
+          #      靠它做防降级（服务器不能今天答 1.0.9、明天发 1.0.8 的旧文件）；
+          #   2. 打包器把签名文件放哪儿会随版本变，自己签的路径是确定的。
           rm -f dist-tauri/updater-windows.sig
-          for f in src-tauri/target/release/bundle/nsis/*.sig; do
-            [ -e "$f" ] || continue
-            cp "$f" dist-tauri/updater-windows.sig
-          done
-          if [ -f dist-tauri/updater-windows.sig ]; then
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            tauri signer sign --app-version "$v" "dist-tauri/LittleThing-Tauri-Setup-$v-x64.exe"
+            mv "dist-tauri/LittleThing-Tauri-Setup-$v-x64.exe.sig" dist-tauri/updater-windows.sig
             echo "updater signature: $(wc -c < dist-tauri/updater-windows.sig) bytes"
           else
-            echo "::warning::没找到安装包的 .sig —— 这一版不带自动更新"
+            echo "::warning::没有 TAURI_SIGNING_PRIVATE_KEY —— 这一版不带自动更新"
           fi
 
       - name: Collect the artifacts (macOS)
