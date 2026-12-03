@@ -35,6 +35,10 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+// `get_webview_window` 是 `Manager` 的方法、`emit` 是 `Emitter` 的方法 ——
+// 这两个 trait 不 import 进来就调不动。
+use tauri::{AppHandle, Emitter, Manager};
+
 /// 录下来的事件。
 ///
 /// 跟 Windows / macOS 那两边**用同一套键名**，前端不用为 Linux 单开一套。
@@ -587,7 +591,7 @@ pub struct LinuxStart {
 ///
 /// 返回 `None` = 根本起不来（Wayland、没有 DISPLAY、缺 libXtst）。
 pub fn start(
-    app: tauri::AppHandle,
+    app: AppHandle,
     stop_flag: std::sync::Arc<AtomicBool>,
     want_keyboard: bool,
     want_mouse: bool,
@@ -718,7 +722,7 @@ pub fn start(
 /// 发事件那条线程的主体。
 #[allow(clippy::too_many_arguments)]
 fn worker(
-    app: tauri::AppHandle,
+    app: AppHandle,
     rx: std::sync::mpsc::Receiver<Event>,
     stop_flag: std::sync::Arc<AtomicBool>,
     want_keyboard: bool,
