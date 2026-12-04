@@ -1,10 +1,14 @@
+import { createSkinEditor } from './skin-editor';
+import { createSkinStore } from './skin-store';
+
 // ---------------------------------------------------------------------------
 // editor.js — the desktop skin editor's wiring.
 //
 // WHAT THIS FILE DOES
 //
-// The panel itself lives in assets/skin-editor.js and is shared with the web
-// version. This file is the desktop host: it provides the storage backend
+// The panel itself is src/skin-editor.ts, shared with the web version (which
+// consumes the generated frontend/assets/skin-editor.js). This file is the
+// desktop host: it provides the storage backend
 // (a file under the user's data directory instead of localStorage) and it
 // decides what happens when the user saves, deletes or cancels.
 //
@@ -30,13 +34,14 @@
   if (!api) return;
 
   // The store, backed by a file in the user's data directory.
-  const store = window.createSkinStore({
+  const store = createSkinStore({
     key: 'littlething.skins',
     read: () => api.getSkins(),
     write: text => api.saveSkins(text),
   });
 
-  const host = document.getElementById('skin-editor-host');
+  const host = document.getElementById('skin-editor-host') as HTMLElement;
+  if (!host) return;
 
   // ---------------------------------------------------------------------
   // 界面风格（液态玻璃 / 卡通涂鸦）
@@ -93,7 +98,7 @@
   // 那时得先把当前的关掉再开新的。
   let openId = '';
 
-  const editor = window.createSkinEditor(host, {
+  const editor = createSkinEditor(host, {
     // 用户自己的皮肤也可以当底子 —— 编辑器左栏的「基础皮肤」列的就是它们。
     skins: store.mine(),
     // 开编辑器时用上次选的那套界面风格。

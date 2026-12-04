@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+
+    // 先开全套严格检查；只关掉两样：
+    //   noImplicitAny —— 这些文件从 JS 迁过来，函数参数要一个个补类型才有意义，
+    //                    开着只会刷屏。关键接口（cat / skins / bridge）的返回值
+    //                    是推出来的，拼错方法名照样会报错。
+    //   checkJs —— 源文件已经是 .ts 了。
+    "strict": true,
+    "noImplicitAny": false,
+
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true
+  },
+  "include": ["src", "web"]
+}

@@ -1,10 +1,18 @@
+import { createSkins } from './skins';
+import { createSkinStore } from './skin-store';
+import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
+
 (() => {
   const api = window.settingsAPI;
   if (!api) return;
 
-  const cfg = { ...api.getConfig() };
+  const cfg: PetConfig = { ...api.getConfig() };
   cfg.language = cfg.language === 'en' ? 'en' : 'zh';
-  const $ = id => document.getElementById(id);
+  // 页面上这些 id 都在 settings.html 里写死。类型上按「表单控件」放宽：
+  // value / checked / disabled 在 input、select、button 上都有，
+  // 省得每个调用点都断言一遍（运行时行为一点不变）。
+  type Ctl = HTMLElement & { value: string; checked: boolean; disabled: boolean };
+  const $ = (id: string) => document.getElementById(id) as Ctl;
 
   const I18N = {
     zh: {
@@ -124,7 +132,33 @@
       updateFailed: '检查失败',
       updateFailedDetail: '连不上更新服务器，或者下载包没通过签名校验。稍后再试一次，或者到发布页手动下载。',
       updateNotes: '更新说明',
-      updateBytes: ' {n}'
+      updateBytes: ' {n}',
+      // AI 编程伴侣（Claude Code）
+      agent: '🤖 AI 编程伴侣',
+      agentHook: 'Claude Code hook',
+      agentInstall: '安装 hook',
+      agentUninstall: '卸载 hook',
+      agentInstalling: '正在安装…',
+      agentUninstalling: '正在卸载…',
+      agentInstalled: 'hook 已安装',
+      agentInstalledDetail: '装在 {path}。当前状态：{state}，正在跑的会话：{n} 个。',
+      agentNotInstalled: 'hook 还没装',
+      agentNotInstalledDetail: '装上以后，Claude Code 一有动静，小叽就会跟着演（干活敲键盘、思考冒气泡、等你确认时抬头看你）。装 hook 只会往 {path} 里追加几条命令，别的 hook 都保留 —— 而且只报状态，不读你的对话内容。',
+      agentIdle: '闲着',
+      agentWorking: '在干活',
+      agentThinking: '在思考',
+      agentWaiting: '在等你确认',
+      agentError: '出错了',
+      agentDone: '刚干完',
+      agentUnsupported: '这台机器上暂时用不了',
+      agentUnsupportedDetail: '没找到 Claude Code 的设置目录，或者它的设置文件不是合法的 JSON —— 为了不弄坏你的配置，我们没有动它。',
+      // agent_status 的 reason 是机器可读代号 —— 这里翻成人话。
+      agentErrClaudeSettingsMissing: '找不到 Claude Code 的设置文件（{path}）',
+      agentErrClaudeSettingsInvalid: 'Claude Code 的设置文件不是合法的 JSON —— 为了不弄坏你的配置，没有动它。',
+      agentErrHomeUnknown: '找不到用户目录，不知道 Claude Code 的设置在哪',
+      agentErrHookInstall: 'hook 装不上（写不进 ~/.claude/settings.json）',
+      agentFailed: '操作失败',
+      agentFailedDetail: '{err}'
     },
     en: {
       title: 'LittleThing · Desktop Pet Settings',
@@ -235,7 +269,33 @@
       updateFailed: 'The check failed',
       updateFailedDetail: 'Could not reach the update server, or the downloaded package failed the signature check. Try again later, or download it from the releases page.',
       updateNotes: 'Release notes',
-      updateBytes: ' {n}'
+      updateBytes: ' {n}',
+      // AI coding companion (Claude Code)
+      agent: '🤖 AI Coding Companion',
+      agentHook: 'Claude Code hook',
+      agentInstall: 'Install hook',
+      agentUninstall: 'Uninstall hook',
+      agentInstalling: 'Installing…',
+      agentUninstalling: 'Uninstalling…',
+      agentInstalled: 'Hook is installed',
+      agentInstalledDetail: 'Installed in {path}. Current state: {state}. Running sessions: {n}.',
+      agentNotInstalled: 'Hook is not installed',
+      agentNotInstalledDetail: 'Once installed, LittleThing acts along whenever Claude Code does something (paws on the keyboard while working, a thought bubble while thinking, looks at you while it waits for your confirmation). Installing only appends a few commands to {path} and keeps every other hook — and it reports state only, never the content of your conversations.',
+      agentIdle: 'Idle',
+      agentWorking: 'Working',
+      agentThinking: 'Thinking',
+      agentWaiting: 'Waiting for you',
+      agentError: 'Something went wrong',
+      agentDone: 'Just finished',
+      agentUnsupported: 'Not available on this machine',
+      agentUnsupportedDetail: "Claude Code's settings folder was not found, or its settings file is not valid JSON — we left it untouched rather than risk breaking it.",
+      // The reason from agent_status is a machine-readable code — turn it into a sentence.
+      agentErrClaudeSettingsMissing: 'Could not find the Claude Code settings file ({path})',
+      agentErrClaudeSettingsInvalid: 'The Claude Code settings file is not valid JSON — it was left untouched so your configuration cannot break.',
+      agentErrHomeUnknown: 'Could not find the home directory, so the location of the Claude Code settings is unknown',
+      agentErrHookInstall: 'The hook could not be installed (writing ~/.claude/settings.json failed)',
+      agentFailed: 'The operation failed',
+      agentFailedDetail: '{err}'
     }
   };
 
@@ -243,6 +303,9 @@
     const table = I18N[cfg.language] || I18N.zh;
     return table[key] || I18N.zh[key] || key;
   }
+
+  // catch 拿到的是 unknown —— 把「出错的原因」变成一句能显示的话。
+  const errText = (err: unknown) => String((err instanceof Error && err.message) || err || '');
 
   // 后端报的错是**代号**（tapCreateFailed / hookInstallFailed / keyboardBlocked），
   // 不是给人看的句子 —— 因为这个字段会被原样显示在提示条里，
@@ -269,7 +332,11 @@
     noX11Display: 'stErrNoX11',
     noX11Lib: 'stErrNoX11',
     noXtstLib: 'stErrNoXtst',
-    xrecordUnavailable: 'stErrXRecord'
+    xrecordUnavailable: 'stErrXRecord',
+    // AI 编程伴侣（Claude Code）的 reason 代号。
+    claudeSettingsMissing: 'agentErrClaudeSettingsMissing',
+    claudeSettingsInvalid: 'agentErrClaudeSettingsInvalid',
+    homeUnknown: 'agentErrHomeUnknown'
   };
   function errorText(code) {
     if (!code) return '';
@@ -290,9 +357,9 @@
 
   // 问后端：这个写法认不认？认的话规范串长什么样。
   // 返回 { ok, canonical, reason }，reason 只有 '' / 'bad' / 'needsModifier'。
-  async function askBackend(raw) {
+  async function askBackend(raw: string) {
     const text = String(raw || '');
-    let res = null;
+    let res: HotkeyCheck | null = null;
     try {
       res = api.validateHotkey ? await api.validateHotkey(text) : null;
     } catch (err) {
@@ -309,7 +376,7 @@
   // 校验两个快捷键输入框。写坏了就当场标红 + 说清哪儿不对。
   // 返回 null 表示没问题；否则返回出问题的那个输入框的 id。
   async function checkHotkeyInputs() {
-    let badId = null;
+    let badId: string | null = null;
     for (const id of HOTKEY_FIELDS) {
       const el = $(id);
       if (!el) continue;
@@ -329,17 +396,17 @@
 
   // 皮肤列表来自 assets/skins.js 的 COATS —— 设置页不再维护第二份清单。
   // 名字优先用 I18N 里的 coat_<id>（英文界面用），没有翻译就退回 skins 里的中文名。
-  const COATS = window.createSkins ? window.createSkins().COATS : [];
+  const COATS = createSkins ? createSkins().COATS : [];
 
   // 用户自己的皮肤存在 userData 目录的文件里（网页版存在 localStorage）。
   // 格式一样，所以两边用的是同一个存储模块。
-  const skinStore = window.createSkinStore({
+  const skinStore = createSkinStore({
     key: 'littlething.skins',
     read: () => (window.settingsAPI && window.settingsAPI.getSkins) ? window.settingsAPI.getSkins() : '',
     write: text => { if (window.settingsAPI && window.settingsAPI.saveSkins) window.settingsAPI.saveSkins(text); },
   });
 
-  function coatLabel(c) {
+  function coatLabel(c: any) {
     // 用户自己的皮肤没有翻译 —— 它叫什么就是什么。
     if (c.custom) return c.name || c.id;
     const zh = I18N.zh['coat_' + c.id], en = I18N.en['coat_' + c.id];
@@ -584,10 +651,126 @@
     };
   }
 
+  // ---------- AI 编程伴侣（Claude Code）----------
+  //
+  // ⚠️ 装 hook 一定是用户点的 —— 后端不自动装，这里也不自动装。
+  //   hook 只报「在干什么」，不碰对话内容（见 docs/agent-companion.md §8）。
+  //
+  // ⚠️ 后端还没上这个功能时（api.agentStatus 不存在）整段跳过，
+  //   设置页照旧能用。
+  const agentBox = $('agentStatus');
+  const agentTitle = $('agentStatusTitle');
+  const agentDetail = $('agentStatusDetail');
+  const agentHookBtn = $('agentHookBtn');
+  let agentInfo: AgentStatus | null = null;  // 最近一次 agent_status 的结果
+  let agentErrUntil = 0;         // 出错提示留一会儿，别被定时刷新抹掉
+  const AGENT_STATE_TEXT = {
+    idle: 'agentIdle', working: 'agentWorking', thinking: 'agentThinking',
+    waiting: 'agentWaiting', error: 'agentError', done: 'agentDone'
+  };
+  // ⚠️ hookInstallFailed 在 ERROR_TEXT 里说的是「系统级输入监听装不上」，
+  //   在 AI 伴侣这儿是另一回事 —— 所以单独覆盖，别串台。
+  const AGENT_REASON_TEXT = { hookInstallFailed: 'agentErrHookInstall' };
+  function agentReasonText(code) {
+    if (!code) return '';
+    const key = AGENT_REASON_TEXT[code];
+    return key ? t(key) : errorText(code);
+  }
+
+  function showAgent(level, title, detail) {
+    if (!agentBox) return;
+    agentBox.classList.add('show');
+    agentBox.classList.remove('ok', 'warn', 'bad');
+    if (level) agentBox.classList.add(level);
+    if (agentTitle) agentTitle.textContent = title;
+    if (agentDetail) agentDetail.textContent = detail || '';
+  }
+
+  function renderAgentStatus() {
+    if (!agentBox) return;
+    const info = agentInfo;
+    if (!info) {
+      agentBox.classList.remove('show', 'ok', 'warn', 'bad');
+      if (agentHookBtn) agentHookBtn.textContent = t('agentInstall');
+      return;
+    }
+    if (info.supported === false) {
+      showAgent('warn', t('agentUnsupported'), t('agentUnsupportedDetail'));
+    } else if (info.installed) {
+      const state = t(AGENT_STATE_TEXT[info.state] || 'agentIdle');
+      const n = Number(info.sessions) || 0;
+      showAgent('ok', t('agentInstalled'),
+        fill(t('agentInstalledDetail'), { path: info.settingsPath || '', state: state, n: n }));
+    } else {
+      const reason = fill(agentReasonText(info.reason), { path: info.settingsPath || '' });
+      showAgent('warn', t('agentNotInstalled'),
+        fill(t('agentNotInstalledDetail'), { path: info.settingsPath || '' }) +
+        (reason ? '\n' + reason : ''));
+    }
+    // 装过就显示卸载，没装就显示安装。
+    if (agentHookBtn) {
+      agentHookBtn.textContent = info.installed ? t('agentUninstall') : t('agentInstall');
+      // 这台机器上装不了（找不到 ~/.claude，或者它的 settings.json 不是合法 JSON）
+      // → 按钮别给了，给了也是白给。
+      agentHookBtn.disabled = info.supported === false;
+    }
+  }
+
+  async function refreshAgentStatus() {
+    if (!api.agentStatus) return null;
+    try {
+      agentInfo = await api.agentStatus();
+    } catch (err) {
+      console.error('agent: status failed', err);
+      agentInfo = null;
+      const msg = errText(err);
+      agentErrUntil = performance.now() + 8000;
+      showAgent('bad', t('agentFailed'), fill(t('agentFailedDetail'), { err: msg }));
+      return null;
+    }
+    // 出错提示还在屏幕上就别急着覆盖它。
+    if (performance.now() < agentErrUntil) return agentInfo;
+    renderAgentStatus();
+    return agentInfo;
+  }
+
+  if (agentHookBtn) {
+    agentHookBtn.addEventListener('click', async () => {
+      // 平台不支持就别试了（后端也会失败，白白报错）。
+      if (!agentInfo || agentInfo.supported === false) return;
+      const installing = !(agentInfo && agentInfo.installed);
+      const fn = installing ? api.agentInstallHook : api.agentUninstallHook;
+      if (!fn) return;
+      agentHookBtn.disabled = true;
+      showAgent('warn', installing ? t('agentInstalling') : t('agentUninstalling'), '');
+      try {
+        // 后端装/卸完返回的就是一份新的状态快照。
+        agentInfo = await fn() || agentInfo;
+        agentErrUntil = 0;
+        renderAgentStatus();
+      } catch (err) {
+        console.error('agent: hook failed', err);
+        const msg = errText(err);
+        // 失败原因可能是代号，也可能是后端给的人话 —— 能翻就翻，翻不了原样显示。
+        await refreshAgentStatus();
+        agentErrUntil = performance.now() + 8000;
+        showAgent('bad', t('agentFailed'),
+          fill(t('agentFailedDetail'), { err: agentReasonText(msg) || msg }));
+        if (agentHookBtn) agentHookBtn.disabled = false;
+      }
+    });
+  }
+
+  // 状态是活的（Claude Code 随时在动），所以定期拉一次。
+  if (typeof api.agentStatus === 'function') {
+    refreshAgentStatus();
+    setInterval(refreshAgentStatus, 3000);
+  }
+
   function applyLanguage() {
     document.documentElement.lang = cfg.language === 'en' ? 'en' : 'zh-CN';
     document.title = t('title');
-    document.querySelectorAll('[data-i18n]').forEach(el => {
+    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(el => {
       el.textContent = t(el.dataset.i18n);
     });
     $('language').value = cfg.language;
@@ -595,6 +778,7 @@
     renderMySkins();
     renderRanges();
     renderInputStatus();
+    renderAgentStatus();   // AI 伴侣那块也要跟着语言变
   }
 
   // ---------- 界面风格（液态玻璃 / 卡通涂鸦） ----------
@@ -607,10 +791,10 @@
   // ⚠️ 为什么走独立通道 saveUiTheme，而不是复用 api.saveConfig：
   //   api.saveConfig 走的是 settings:save-config，主进程那边会
   //   settingsWindow.close() —— 切个风格就把设置窗口关掉，显然不对。
-  const root = document.getElementById('settingsRoot');
-  const uiSwitch = document.getElementById('uiSwitch');
+  const root = document.getElementById('settingsRoot') as HTMLElement;
+  const uiSwitch = document.getElementById('uiSwitch') as HTMLElement | null;
 
-  function applyUiTheme(theme) {
+  function applyUiTheme(theme: string | null | undefined) {
     const id = theme === 'doodle' ? 'doodle' : 'glass';
     // 三处都要打上：<html> 给共享变量用，<body> 给页面背景用，
     // .settings-root 给内容区的样式门控用。
@@ -618,7 +802,7 @@
     document.body.setAttribute('data-skin-ui', id);
     root.setAttribute('data-skin-ui', id);
     if (uiSwitch) {
-      uiSwitch.querySelectorAll('.ui-btn').forEach(b => {
+      uiSwitch.querySelectorAll<HTMLElement>('.ui-btn').forEach(b => {
         b.setAttribute('aria-pressed', String(b.dataset.theme === id));
       });
     }
@@ -627,7 +811,7 @@
 
   if (uiSwitch) {
     uiSwitch.addEventListener('click', e => {
-      const btn = e.target.closest('.ui-btn');
+      const btn = (e.target as Element).closest<HTMLElement>('.ui-btn');
       if (!btn) return;
       applyUiTheme(btn.dataset.theme);
       // 立刻存 —— 只带 skinUi 这一个键，别的一概不碰。
@@ -671,7 +855,7 @@
 
   // 躁动强度：配置里存 0..1，滑杆用 0..100（整数更好点）。
   // 换算放在这一层，cat.js 只认 0..1。
-  $('mouseJitterAmount').value = Math.round((+cfg.mouseJitterAmount || 0) * 100);
+  $('mouseJitterAmount').value = String(Math.round((+cfg.mouseJitterAmount || 0) * 100));
   syncJitterRow();
 
   // 全局快捷键。空 = 禁用。
@@ -741,7 +925,7 @@
   }
 
   $('language').addEventListener('change', e => {
-    cfg.language = e.target.value === 'en' ? 'en' : 'zh';
+    cfg.language = (e.target as HTMLSelectElement).value === 'en' ? 'en' : 'zh';
     applyLanguage();
     api.setLanguage(cfg.language);
   });
@@ -762,7 +946,7 @@
 
   // 「允许鼠标躁动」的开关：勾上就把强度滑杆显示出来。
   $('mouseJitter').addEventListener('change', e => {
-    cfg.mouseJitter = e.target.checked;
+    cfg.mouseJitter = (e.target as HTMLInputElement).checked;
     syncJitterRow();
   });
 
@@ -869,9 +1053,9 @@
   const updateDetail = $('updateStatusDetail');
   const updateInstallBtn = $('updateInstall');
   const updateCheckBtn = $('updateCheck');
-  let updateInfo = null;
+  let updateInfo: UpdateInfo | null = null;
 
-  function showUpdate(level, title, detail, installLabel) {
+  function showUpdate(level: string, title: string, detail?: string, installLabel?: string) {
     if (!updateBox) return;
     updateBox.classList.add('show');
     updateBox.classList.remove('ok', 'warn', 'bad');
@@ -886,7 +1070,7 @@
     }
   }
 
-  function fmtBytes(n) {
+  function fmtBytes(n: number | null | undefined): string {
     if (n === null || n === undefined) return '';
     if (n < 1024) return n + ' B';
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
@@ -894,7 +1078,7 @@
   }
 
   // 文案里的 {v}、{done} 这种占位符。
-  function fill(text, vars) {
+  function fill(text: string, vars?: Record<string, unknown>) {
     return String(text || '').replace(/\{(\w+)\}/g, (m, k) =>
       (vars && vars[k] !== undefined && vars[k] !== null) ? String(vars[k]) : m);
   }

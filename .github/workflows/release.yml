@@ -109,6 +109,12 @@ jobs:
         # 只装到 CI 机器上，不进 package.json。
         run: npm install -g @tauri-apps/cli@^2
 
+      - name: Install the frontend dependencies
+        # `tauri build` 会先跑 tauri.conf.json 里的 beforeBuildCommand（npm run build），
+        # 那一步要 node_modules 里的 vite / three / typescript —— 不先装好就直接失败。
+        # （构建前端只要一两秒，所以不用缓存。）
+        run: npm ci
+
       - name: Install the Linux prerequisites
         if: runner.os == 'Linux'
         run: |
@@ -234,6 +240,45 @@ jobs:
       - name: Build (Linux)
         if: runner.os == 'Linux'
         run: tauri build --bundles deb
+
+      # 冒烟测试（C2）：编过了 ≠ 跑得起来。
+      # 把刚编出来的程序真的拉起来，确认窗口建出来了、前端把第一帧画出来了
+      # （WebGL 上下文建成功 + 着色器编译通过）—— 缺了 `frontend/dist`、
+      # 着色器编不过、启动即 panic 这类问题，只有真跑一遍才抓得到。
+      # 判定逻辑在 build-support/smoke.mjs（看调试日志里的 `smoke: ready`）。
+      # 超时给 45 秒：冷启动的 runner 上 WebView2 / WebKit 初始化可能很慢。
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node build-support/smoke.mjs --seconds 45 --bin src-tauri/target/release/littlething-cat-desktop.exe
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' -type d -print -quit)
+          if [ -z "$app" ]; then
+            echo "::error::没有找到 .app（looked in src-tauri/target/release/bundle/macos/）"
+            exit 1
+          fi
+          # 可执行文件的名字别写死，从 Info.plist 里读。
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          echo "smoke: $app/Contents/MacOS/$exe"
+          node build-support/smoke.mjs --seconds 45 --bin "$app/Contents/MacOS/$exe"
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # runner 上没有显示器 → 起一个虚拟的 X 服务器；软件渲染（llvmpipe）够用，
+          # 我们只要 WebGL 上下文能建起来、着色器能编过。
+          #   WEBKIT_DISABLE_DMABUF_RENDERER / WEBKIT_DISABLE_COMPOSITING_MODE：
+          #   WebKitGTK 在虚拟显示器上走 DMABUF 合成器经常起不来。
+          xvfb-run -a -s "-screen 0 1280x720x24" \
+            env LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+            node build-support/smoke.mjs --seconds 45 --bin src-tauri/target/release/littlething-cat-desktop
 
       - name: Collect the artifacts (Windows)
         if: runner.os == 'Windows'
@@ -374,6 +419,13 @@ jobs:
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "MINGW_BIN=$bin`n")
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "MSYS_BIN=C:\msys64\usr\bin`n")
 
+      - name: Set up Node
+        # 便携版那条路（build-windows-gnu.bat）现在第一步就要构建前端
+        # （frontend/src → frontend/dist，Rust 编译期要把它嵌进 exe）。
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Build (GNU, single file exe)
         shell: cmd
         env:
@@ -383,6 +435,12 @@ jobs:
           TEMP: C:\lt-tmp
           TMP: C:\lt-tmp
         run: build-support\build-windows-gnu.bat
+
+      - name: Smoke test the portable exe
+        # 同上：便携版也得真的能起来（build-windows-gnu.bat 自己会往
+        # dist-tauri 里写一份 LittleThing-<v>-x64.exe，冒烟就测这一份）。
+        shell: bash
+        run: node build-support/smoke.mjs --seconds 45 --bin "dist-tauri/LittleThing-${{ steps.ver.outputs.version }}-x64.exe"
 
       - name: Collect the artifacts
         shell: bash

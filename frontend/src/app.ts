@@ -1,29 +1,34 @@
+import { createCat, type CatApi } from './cat';
+import type { PetConfig } from './bridge';
+import { createSkins } from './skins';
+import { createSkinStore } from './skin-store';
+
 // 本地输入接线：键盘、鼠标、摸头与自动演示。
-// 3D 绘制由 assets/cat.js + assets/three.min.js 完成，完全离线。
+// 3D 绘制由 src/cat.ts（内含 three.js r162）完成，完全离线。
 (() => {
-  const stage = document.getElementById('stage');
-  const hint = document.getElementById('try');
-  const errorBox = document.getElementById('error');
-  const stateEl = document.getElementById('state');
-  const keysEl = document.getElementById('keys');
-  const modeEl = document.getElementById('input-mode');
+  const stage = document.getElementById('stage') as HTMLElement;
+  const hint = document.getElementById('try') as HTMLElement;
+  const errorBox = document.getElementById('error') as HTMLElement;
+  const stateEl = document.getElementById('state') as HTMLElement;
+  const keysEl = document.getElementById('keys') as HTMLElement;
+  const modeEl = document.getElementById('input-mode') as HTMLElement;
   if (!stage) return;
 
-  let cat = null;
+  let created: CatApi | null = null;
   try {
-    cat = window.THREE && window.createCat
-      ? window.createCat(stage, { coat: 'jiba', sleepMinutes: 2 })
-      : null;
+    created = createCat(stage, { coat: 'jiba', sleepMinutes: 2 });
   } catch (err) {
     console.error('无法启动 3D 小猫：', err);
   }
 
-  if (!cat) {
+  if (!created) {
     errorBox.style.display = 'block';
     hint.hidden = true;
     stateEl.textContent = 'WebGL 不可用';
     return;
   }
+  // 判过空了 —— 后面一律用这个非空的引用。
+  const cat: CatApi = created;
 
   cat.setOptions({ showKeyboard: true, showMouse: true, followKeys: true });
 
@@ -31,7 +36,7 @@
   //
   // ⚠️ 这三个是**全局**设置，不跟着皮肤走 —— 桌子是桌子，猫是猫。
   //   从配置里读；设置页改了色，这里跟着变（配置广播过来就重刷一次）。
-  const deskOf = cfg => (cfg && cat.setDeskColors)
+  const deskOf = (cfg: PetConfig | null) => (cfg && cat.setDeskColors)
     ? cat.setDeskColors({ cap: cfg.deskCap, tray: cfg.deskTray, mouse: cfg.deskMouse })
     : null;
   deskOf((window.petAPI && window.petAPI.getConfig) ? window.petAPI.getConfig() : null);
@@ -40,8 +45,8 @@
   }
   window.localCat = cat; // 方便在控制台里手动试 cat.setOptions({ coat: 'orange' })
 
-  const held = new Set();
-  const buttons = new Set();
+  const held = new Set<string>();
+  const buttons = new Set<string>();
   const push = () => cat.setInput(held, buttons);
 
   let demoOn = true;
@@ -49,11 +54,16 @@
   let step = 0;
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const pretty = code => ({
+  // 保密模式的状态（接线在下面「保密模式」那一节）。
+  let secretActive = false;
+  let realPassword = false;   // 系统里现在真的有密码框在焦点上
+  let lastCursorX: number | undefined;  // 主进程推过来的光标系统坐标（算方向用）
+
+  const pretty = (code: string): string => ({
     Space: '空格', Period: '.', Comma: ',', Slash: '/', Semicolon: ';', Quote: "'",
     Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
     Backslash: '\\', Enter: '⏎', Tab: '⇥', Backspace: '⌫'
-  }[code] || code.replace(/^(Key|Digit)/, ''));
+  } as Record<string, string>)[code] || code.replace(/^(Key|Digit)/, '');
 
   function stopDemo() {
     if (!demoOn) return;
@@ -85,6 +95,12 @@
   addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     stopDemo();
+    // 保密模式下绝不能把小键盘的按键显示出来 —— 那等于把密码显示在屏幕上。
+    // 敲键这件事只告诉小猫「你被逮到了」，让它立刻把头扭回去。
+    if (secretActive) {
+      cat.secretTyped();
+      return;
+    }
     if (e.code === 'Space' && e.target === document.body) e.preventDefault();
     held.add(e.code);
     push();
@@ -100,7 +116,7 @@
     push();
   });
   addEventListener('pointerdown', e => {
-    if (e.pointerType === 'mouse' && !stage.contains(e.target)) {
+    if (e.pointerType === 'mouse' && !stage.contains(e.target as Node)) {
       stopDemo();
       buttons.add('left');
       push();
@@ -125,7 +141,7 @@
   // 用户自己做的皮肤也在这个列表里（存在 userData 目录的文件里，
   // 和桌面版设置页、编辑器共用同一份）。所以这里用的是 store.all()，
   // 不是光秃秃的 COATS。
-  const skinStore = window.createSkinStore({
+  const skinStore = createSkinStore({
     key: 'littlething.skins',
     read: () => (window.petAPI && window.petAPI.getSkins) ? window.petAPI.getSkins() : '',
     write: text => { if (window.petAPI && window.petAPI.saveSkins) window.petAPI.saveSkins(text); },
@@ -136,7 +152,7 @@
   //
   // 内置皮肤直接切；用户自己的皮肤要先把它的纹理加载进来（是异步的，
   // 加载完会自己显示出来）。
-  function wearSkin(id) {
+  function wearSkin(id: string) {
     currentSkinId = id;
     const mine = skinStore.mine().find(s => s.id === id);
     if (mine) cat.wearSkin(mine);
@@ -146,7 +162,7 @@
 
   function renderSkins() {
     const list = skinStore.all();
-    window.createSkins().renderCoatButtons(
+    createSkins().renderCoatButtons(
       document.getElementById('coats'),
       (id, btn) => {
         wearSkin(id);
@@ -203,12 +219,12 @@
 
   // 漏掉 <html> 的话，变量一条都取不到 —— 主题看着「切了没反应」，
   // 而且**不报错**。这个坑踩过。
-  function applyUiTheme(theme) {
+  function applyUiTheme(theme: string | null | undefined): string {
     const id = theme === 'doodle' ? 'doodle' : 'glass';
     document.documentElement.setAttribute('data-skin-ui', id);
     document.body.setAttribute('data-skin-ui', id);
     if (uiSwitch) {
-      uiSwitch.querySelectorAll('.ui-btn').forEach(b => {
+      uiSwitch.querySelectorAll<HTMLElement>('.ui-btn').forEach(b => {
         b.setAttribute('aria-pressed', String(b.dataset.theme === id));
       });
     }
@@ -217,7 +233,7 @@
 
   if (uiSwitch) {
     uiSwitch.addEventListener('click', e => {
-      const btn = e.target.closest('.ui-btn');
+      const btn = (e.target as Element).closest<HTMLElement>('.ui-btn');
       if (!btn) return;
       const id = applyUiTheme(btn.dataset.theme);
       // 立刻存 —— 跟设置窗口、皮肤编辑器一个路子：
@@ -251,25 +267,27 @@
     window.petAPI.onUiThemeChanged(theme => applyUiTheme(theme));
   }
 
-  document.getElementById('show-keyboard').addEventListener('change', e => {
-    cat.setOptions({ showKeyboard: e.target.checked });
+  // （这五个控件在 index.html 里是写死的，id 一定在。）
+  const checkbox = (id: string) => document.getElementById(id) as HTMLInputElement;
+  checkbox('show-keyboard').addEventListener('change', e => {
+    cat.setOptions({ showKeyboard: (e.target as HTMLInputElement).checked });
   });
-  document.getElementById('show-mouse').addEventListener('change', e => {
-    cat.setOptions({ showMouse: e.target.checked });
+  checkbox('show-mouse').addEventListener('change', e => {
+    cat.setOptions({ showMouse: (e.target as HTMLInputElement).checked });
   });
-  document.getElementById('left-handed').addEventListener('change', e => {
-    cat.setOptions({ leftMouse: e.target.checked });
+  checkbox('left-handed').addEventListener('change', e => {
+    cat.setOptions({ leftMouse: (e.target as HTMLInputElement).checked });
   });
-  document.getElementById('sleep-now').addEventListener('click', () => {
+  document.getElementById('sleep-now')!.addEventListener('click', () => {
     stopDemo();
     cat.fastForwardToSleep();
   });
-  document.getElementById('wake-up').addEventListener('click', () => {
+  document.getElementById('wake-up')!.addEventListener('click', () => {
     stopDemo();
     cat.mouseMoved();
     push();
   });
-  document.getElementById('replay').addEventListener('click', () => {
+  document.getElementById('replay')!.addEventListener('click', () => {
     clearTimeout(demoTimer);
     held.clear();
     buttons.clear();
@@ -281,15 +299,112 @@
     demoTimer = setTimeout(autoType, 300);
   });
 
-  const stateNames = {
+  // ---------- 保密模式 ----------
+  //
+  // 小猫在输密码时扭头避让。两条路进这个模式：
+  //   ① 真实的密码框 —— 主进程每 250ms 探一次系统焦点控件（src-tauri/src/secret.rs），
+  //      状态翻转时推 `pet:secret-state` 过来。
+  //   ② 本页的「试试看」密码框 —— 聚焦就进、失焦就退。
+  //
+  // ⚠️ 隐私是硬约束：保密期间既不喂按键（页面里按的、自动演示敲的都不喂），
+  //    也不让自动演示继续跑 —— 小键盘上露出一个字符就是泄露。
+  const secretOn = document.getElementById('secret-on') as HTMLInputElement | null;
+  const secretDir = document.getElementById('secret-dir') as HTMLSelectElement | null;
+  const secretPw = document.getElementById('demo-pw') as HTMLInputElement | null;
+  const secretStateEl = document.getElementById('secret-state') as HTMLElement | null;
+
+  // 真实密码框在**这只猫**的哪一侧（-1 左 / +1 右）。
+  //
+  // 后端算好的 `dir` 是相对**桌宠窗口**的，演示窗口里的猫在别处，
+  // 所以有光标坐标就按自己的位置重算，算不出来才退回后端那个。
+  // 单位：Windows 上 GetCursorPos 给物理像素，macOS 上 CGEventGetLocation 给逻辑点；
+  // window.screenX 两边都是逻辑像素 —— Windows 要乘缩放比，macOS 不用。
+  const isMac = /Mac/i.test(navigator.userAgent);
+  function realDir(cursorX: number | undefined, fallback: number) {
+    if (typeof cursorX !== 'number') return fallback >= 0 ? 1 : -1;
+    const r = stage.getBoundingClientRect();
+    const centerCss = (window.screenX || 0) + r.left + r.width / 2;
+    const center = isMac ? centerCss : centerCss * (window.devicePixelRatio || 1);
+    return cursorX >= center ? 1 : -1;
+  }
+
+  const manualDir = () => (secretDir && Number(secretDir.value) < 0 ? -1 : 1);
+  const secretEnabled = () => !secretOn || secretOn.checked;
+
+  function enterSecret(dir) {
+    secretActive = true;
+    stopDemo();
+    held.clear();
+    buttons.clear();
+    push();
+    cat.setSecret(true, dir);
+  }
+
+  function exitSecret() {
+    if (!secretActive) return;
+    secretActive = false;
+    cat.setSecret(false);
+  }
+
+  // 把三条来路合成一个状态：手动密码框 > 真实密码框 > 没在输密码。
+  function syncSecret(fallbackDir = 1) {
+    if (!secretEnabled()) { exitSecret(); return; }
+    if (secretPw && document.activeElement === secretPw) { enterSecret(manualDir()); return; }
+    if (realPassword) { enterSecret(realDir(lastCursorX, fallbackDir)); return; }
+    exitSecret();
+  }
+
+  if (window.petAPI && window.petAPI.onSecretState) {
+    window.petAPI.onSecretState(({ isPassword, dir, cursorX }) => {
+      realPassword = !!isPassword;
+      lastCursorX = cursorX;
+      syncSecret(dir);
+    });
+  }
+  // 保密模式下用户在别的程序里又敲了一下键 —— 演示窗口没有焦点，收不到 keydown，
+  // 走主进程转发过来的全局键盘事件，让小猫立刻把头扭回去装没看见。
+  // （按键本身**不**喂给小键盘。）
+  if (window.petAPI && window.petAPI.onGlobalKey) {
+    window.petAPI.onGlobalKey(({ type }) => {
+      if (secretActive && type === 'down') cat.secretTyped();
+    });
+  }
+  if (secretPw) {
+    secretPw.addEventListener('focus', () => syncSecret());
+    secretPw.addEventListener('blur', () => syncSecret());
+    secretPw.addEventListener('input', () => cat.secretTyped());
+  }
+  if (secretDir) secretDir.addEventListener('change', () => syncSecret());
+  if (secretOn) secretOn.addEventListener('change', () => syncSecret());
+
+  // 「启用保密模式」跟着设置页那个开关走（网页版没有配置，就用它自己的勾选）。
+  const cfgSecret = window.petAPI && window.petAPI.getConfig ? window.petAPI.getConfig() : null;
+  if (secretOn && cfgSecret && typeof cfgSecret.secretMode === 'boolean') {
+    secretOn.checked = cfgSecret.secretMode;
+  }
+  if (window.petAPI && window.petAPI.onConfig) {
+    window.petAPI.onConfig(cfg => {
+      if (secretOn && cfg && typeof cfg.secretMode === 'boolean' && secretOn.checked !== cfg.secretMode) {
+        secretOn.checked = cfg.secretMode;
+        syncSecret();
+      }
+    });
+  }
+
+  const stateNames: Record<string, string> = {
     sleeping: '睡觉中 · Zzz',
     petting: '开心 · 摸头中',
     typing: '打字中',
     mouse: '玩鼠标',
     idle: '发呆中'
   };
+  const secretNames: Record<string, string> = { away: '扭头装没看见', peek: '偷偷瞥一眼' };
   setInterval(() => {
     stateEl.textContent = stateNames[cat.state()] || cat.state();
     keysEl.textContent = held.size ? [...held].map(pretty).join('  ') : '—';
+    if (secretStateEl) {
+      const s = secretActive && cat.secretState ? cat.secretState() : null;
+      secretStateEl.textContent = (s && secretNames[s]) || '未进入';
+    }
   }, 150);
 })();

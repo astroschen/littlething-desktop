@@ -5,6 +5,8 @@ node_modules/
 # 构建产物
 dist/
 out/
+# 网页版共享包的中间产物（npm run build:web；拷进网页版仓库的那四份就是从这里来的）
+frontend/dist-web/
 release/
 *.blockmap
 *.exe

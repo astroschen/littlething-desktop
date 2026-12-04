@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod audio;
 mod config;
 mod hotkey;
@@ -8,6 +9,7 @@ mod sanitize;
 mod secret;
 mod updater;
 
+use agent::{agent_install_hook, agent_status, agent_uninstall_hook};
 use config::{
     debug_log, get_worn_skin, load_config, read_skins, save_config, tr, write_skins, Config,
     Position,
@@ -126,6 +128,21 @@ struct AppState {
     last_secret_state: AtomicBool,
     is_quitting: AtomicBool,
     pet_logical_pos: Mutex<Option<(f64, f64)>>,
+    /// 桌宠窗口几何的缓存（物理像素 + 缩放比）。
+    ///
+    /// ⚠️ 谁要问桌宠窗口在哪，**读这份缓存**，别自己 `win.outer_position()` ——
+    ///    那是同步的事件循环往返，而全局输入钩子的回调里一旦阻塞，
+    ///    系统的鼠标输入会整体停住（详见 `input::emit_mouse_move` 的注释）。
+    ///    写它的只有两处：60Hz 光标线程每 ~240ms 查一次、桌宠窗口的
+    ///    Moved / Resized / ScaleFactorChanged 事件。
+    pet_geom: Mutex<Option<PetGeometry>>,
+    /// 光标下面有没有东西（猫 / 键盘 / 鼠标 / 气泡）—— 渲染进程做射线命中后报上来。
+    ///
+    /// 空白处要真正穿透，所以裁决不能只看「光标在不在窗口里」（那是整扇矩形）。
+    /// 只有渲染进程知道光标下面有没有东西，主进程只能听它的。
+    pet_hit_now: AtomicBool,
+    /// 上一次收到命中报告的时间（`pet_hit_now` 的有效期从这儿算）。
+    pet_hit_at: Mutex<Option<Instant>>,
     headphone_state: Mutex<audio::HeadphoneState>,
     menu: Mutex<MenuState>,
 }
@@ -241,16 +258,19 @@ fn create_pet_window(app: &AppHandle) {
         return;
     }
     let state = app.state::<AppState>();
-    let (w, h, pos, always_on_top) = {
+    let (w, h, pos, always_on_top, theme) = {
         let mut cfg = lock(&state.config);
         let (w, h) = pet_size(&cfg);
         let pos = resolve_position(app, &mut cfg, w, h);
-        (w, h, pos, cfg.always_on_top)
+        // 界面风格写进 URL（?theme=）—— 气泡的配色跟着设置页那两套风格走，
+        // 头部内联脚本在样式表之前读它，第一帧就是对的（不闪）。
+        let theme = if cfg.skin_ui == "doodle" { "doodle" } else { "glass" };
+        (w, h, pos, cfg.always_on_top, theme)
     };
     *lock(&state.pet_logical_pos) = Some((pos.x, pos.y));
     let init_js = build_init_script(app, "pet", None);
 
-    let builder = WebviewWindowBuilder::new(app, "pet", WebviewUrl::App("pet.html".into()))
+    let builder = WebviewWindowBuilder::new(app, "pet", WebviewUrl::App(format!("pet.html?theme={}", theme).into()))
         .title("小叽")
         .inner_size(w, h)
         .position(pos.x, pos.y)
@@ -267,14 +287,34 @@ fn create_pet_window(app: &AppHandle) {
         state.pet_ignoring_mouse.store(true, Ordering::Relaxed);
         let app_clone = app.clone();
         win.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let st = app_clone.state::<AppState>();
-                if !st.is_quitting.load(Ordering::Relaxed) {
-                    api.prevent_close();
-                    if let Some(w) = app_clone.get_webview_window("pet") {
-                        let _ = w.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let st = app_clone.state::<AppState>();
+                    if !st.is_quitting.load(Ordering::Relaxed) {
+                        api.prevent_close();
+                        if let Some(w) = app_clone.get_webview_window("pet") {
+                            let _ = w.hide();
+                        }
                     }
                 }
+                // 几何缓存跟着窗口事件走：拖动 / 改大小 / 换到缩放比不同的屏幕
+                // 立刻生效，不用等 60Hz 那条线程 ~240ms 一次的刷新。
+                WindowEvent::Moved(pos) => {
+                    patch_pet_geometry(&app_clone, |g| {
+                        g.0 = pos.x;
+                        g.1 = pos.y;
+                    });
+                }
+                WindowEvent::Resized(size) => {
+                    patch_pet_geometry(&app_clone, |g| {
+                        g.2 = size.width;
+                        g.3 = size.height;
+                    });
+                }
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    patch_pet_geometry(&app_clone, |g| g.4 = *scale_factor);
+                }
+                _ => {}
             }
         });
     }
@@ -836,11 +876,37 @@ type PetGeometry = (i32, i32, u32, u32, f64);
 ///    鼠标穿透裁决跟着失灵 —— 表现就是「菜单弹出来之后鼠标点不动猫」。
 ///    所以把查询单独拆出来，让调用方自己决定多久查一次。
 fn query_pet_geometry(app: &AppHandle) -> Option<PetGeometry> {
-    let win = app.get_webview_window("pet")?;
-    let pos = win.outer_position().ok()?;
-    let size = win.outer_size().ok()?;
-    let sf = win.scale_factor().ok()?;
-    Some((pos.x, pos.y, size.width, size.height, sf))
+    let geom = (|| {
+        let win = app.get_webview_window("pet")?;
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        let sf = win.scale_factor().ok()?;
+        Some((pos.x, pos.y, size.width, size.height, sf))
+    })();
+    // 顺手刷新缓存 —— 谁查到了新几何，钩子回调那边就立刻能用上
+    // （钩子里不能自己查，见 `cached_pet_geometry`）。
+    store_pet_geometry(app, geom);
+    geom
+}
+
+/// 读缓存里的桌宠几何 —— **永不阻塞**，全局输入钩子的回调里也能用
+/// （为什么不能自己查窗口，见 `input::emit_mouse_move` 的注释）。
+fn cached_pet_geometry(app: &AppHandle) -> Option<PetGeometry> {
+    *lock(&app.state::<AppState>().pet_geom)
+}
+
+/// 把查到的几何存进缓存。
+fn store_pet_geometry(app: &AppHandle, geom: Option<PetGeometry>) {
+    *lock(&app.state::<AppState>().pet_geom) = geom;
+}
+
+/// 在缓存里就地改（窗口事件用 —— 事件里已经带着新位置/尺寸/缩放比了，
+/// 不必再同步查一次窗口）。缓存还是 None 的话什么都不做，
+/// 等 60Hz 那条线程下一次查出来。
+fn patch_pet_geometry(app: &AppHandle, f: impl FnOnce(&mut PetGeometry)) {
+    if let Some(g) = lock(&app.state::<AppState>().pet_geom).as_mut() {
+        f(g);
+    }
 }
 
 /// 用已查好的几何做命中测试（光标是否落在桌宠窗口里）。
@@ -857,11 +923,36 @@ fn pet_hit_test(geom: PetGeometry, cx: f64, cy: f64) -> bool {
         && cur_y <= py as f64 + ph as f64 + pad
 }
 
+/// 「命中」报告的有效期（毫秒）。
+///
+/// 两个值：
+///   · 没命中之后还要等 150ms 才恢复穿透 —— 光标从猫身上滑到旁边空白的那一下，
+///     猫的轮廓在呼吸 / 转头，边缘会抖；没有缓冲就会出现「一会穿透一会不穿透」，
+///     点击正好落在穿透的那一瞬间就丢了。
+///   · 命中期间每 100ms 由渲染进程续一次期，这里留 500ms —— 是给渲染进程
+///     卡一下的余量。光标停在猫身上不动时不会有任何事件，没有这个余量的话
+///     窗口会在「穿透 / 不穿透」之间来回闪。
+const PET_HIT_GRACE_MS: u64 = 150;
+const PET_HIT_HOLD_MS: u64 = 500;
+
+/// 光标下面有没有东西（猫 / 键盘 / 鼠标 / 气泡）—— 渲染进程报上来的。
+///
+/// 只在**值变了**的时候调（渲染进程那边做了去重），所以光标停在空白处不动时
+/// 不会有任何 IPC。
+#[tauri::command]
+fn pet_hit(app: AppHandle, hit: bool) {
+    let state = app.state::<AppState>();
+    state.pet_hit_now.store(hit, Ordering::Relaxed);
+    *lock(&state.pet_hit_at) = Some(Instant::now());
+}
+
 fn update_ignore_from_cursor(app: &AppHandle) {
     update_ignore_with_geometry(app, query_pet_geometry(app));
 }
 
 /// 用（可能已经缓存好的）几何做鼠标穿透裁决。
+///
+/// 裁决是「光标在窗口里 **且** 下面有东西」才接收鼠标 —— 空白处真正穿透。
 fn update_ignore_with_geometry(app: &AppHandle, geom: Option<PetGeometry>) {
     let Some(win) = app.get_webview_window("pet") else {
         return;
@@ -877,7 +968,13 @@ fn update_ignore_with_geometry(app: &AppHandle, geom: Option<PetGeometry>) {
     let Some(geom) = geom else {
         return;
     };
-    apply_ignore_mouse(app, &win, !pet_hit_test(geom, cx, cy));
+    let on_object = {
+        let hit_now = state.pet_hit_now.load(Ordering::Relaxed);
+        let at = *lock(&state.pet_hit_at);
+        let hold = if hit_now { PET_HIT_HOLD_MS } else { PET_HIT_GRACE_MS };
+        hit_now && at.map(|t| t.elapsed() < Duration::from_millis(hold)).unwrap_or(false)
+    };
+    apply_ignore_mouse(app, &win, !(pet_hit_test(geom, cx, cy) && on_object));
 }
 
 fn apply_login_item(enabled: bool) {
@@ -1107,7 +1204,8 @@ fn bring_pet_on_screen(app: &AppHandle) {
 
 fn broadcast_ui_theme(app: &AppHandle, theme: &str) {
     let val = if theme == "doodle" { "doodle" } else { "glass" };
-    for label in ["settings", "skin-editor", "demo", MENU_LABEL] {
+    // ⚠️ 桌宠窗口也在里面 —— 它带着气泡，气泡的配色跟着界面风格走。
+    for label in ["pet", "settings", "skin-editor", "demo", MENU_LABEL] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.emit("ui:theme-changed", val);
         }
@@ -1199,6 +1297,16 @@ fn pet_renderer_log(app: AppHandle, message: String) {
     if lock(&app.state::<AppState>().config).debug {
         debug_log(&format!("renderer: {}", message));
     }
+}
+
+/// 启动自检标记（C2 冒烟测试）。
+///
+/// 前端把第一帧画出来之后报一次 `ready`；渲染器起不来、抛异常、着色器编译失败
+/// 报 `error`。跟 `pet_renderer_log` 不同，**不受 `config.debug` 开关影响** ——
+/// CI 里 `build-support/smoke.mjs` 要靠它在日志里认出「真的跑起来了」。
+#[tauri::command]
+fn pet_smoke(kind: String, detail: String) {
+    debug_log(&format!("smoke: {} {}", kind, detail.replace('\n', " | ")));
 }
 
 #[tauri::command]
@@ -1564,6 +1672,15 @@ fn spawn_wake_detector(app: &AppHandle) {
 }
 
 fn main() {
+    // ⚠️ hook 模式必须在建 Builder **之前**判掉：
+    //    Claude Code 拉起来的这个进程只负责把事件转给正在跑的那只小叽，
+    //    绝不能建窗口、跑 setup、抢单实例锁。
+    if std::env::args().any(|arg| arg == "--agent-hook") {
+        // ⚠️ 失败也 exit(0)：hook 报非 0 会打断用户那一轮 Claude Code 对话。
+        agent::run_hook_mode();
+        std::process::exit(0);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(win) = app.get_webview_window("pet") {
@@ -1584,6 +1701,9 @@ fn main() {
             last_secret_state: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
             pet_logical_pos: Mutex::new(None),
+            pet_geom: Mutex::new(None),
+            pet_hit_now: AtomicBool::new(false),
+            pet_hit_at: Mutex::new(None),
             headphone_state: Mutex::new(audio::HeadphoneState::default()),
             menu: Mutex::new(MenuState {
                 open: false,
@@ -1602,6 +1722,8 @@ fn main() {
             pet_dragging,
             pet_quit,
             pet_renderer_log,
+            pet_hit,
+            pet_smoke,
             settings_set_language,
             settings_save_config,
             settings_validate_hotkey,
@@ -1622,6 +1744,9 @@ fn main() {
             menu_close,
             updater_check,
             updater_install,
+            agent_status,
+            agent_install_hook,
+            agent_uninstall_hook,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1650,6 +1775,9 @@ fn main() {
             // 放在 setup() 里建是安全的：这时事件循环还没跑，不在 WebView2 的回调里，
             // 不会踩 wry#583 的死锁。
             create_menu_window(&handle);
+            // 冒烟测试的后端标记（build-support/smoke.mjs 在日志里找它）。
+            // 有了这一行 = 窗口都建出来了；还缺 `smoke: ready` = 渲染器没起来。
+            debug_log("smoke: backend ready");
 
             // 只为「真要用到」的权限弹框：
             // 全局键盘 → 「输入监控」；保密模式 → 「辅助功能」。
@@ -1674,6 +1802,12 @@ fn main() {
             // System Tray
             create_tray(&handle, &lang);
 
+            // B1 AI 编程伴侣：起本地 socket 服务端 + 建初始状态。
+            //
+            // ⚠️ 放在 setup 里（而不是 main 里）：这个服务只在「界面已经跑起来」时才有意义，
+            //    而且 hook 进程正是靠它写出来的 agent-ipc.json 找到我们的。
+            agent::start(&handle);
+
             // 睡眠/唤醒检测线程 —— 见 spawn_wake_detector 的注释。
             spawn_wake_detector(&handle);
 
@@ -1691,9 +1825,32 @@ fn main() {
                     tick = tick.wrapping_add(1);
                     if tick % 15 == 0 || geom.is_none() {
                         geom = query_pet_geometry(&app_cursor);
+                        // 顺手存进全局缓存 —— 全局输入钩子的回调也要用它
+                        // （那边绝不能自己同步查窗口，见 input::emit_mouse_move）。
+                        store_pet_geometry(&app_cursor, geom);
                     }
                     update_ignore_with_geometry(&app_cursor, geom);
                     let st = app_cursor.state::<AppState>();
+                    // 穿透状态下，渲染进程收不到自己的 pointermove（事件都漏到下面的窗口去了），
+                    // 得由主进程把光标在窗口里的位置告诉它，它才能判断「光标下面有没有东西」。
+                    // ⚠️ 这条流**不依赖**全局鼠标开关 —— 关掉「鼠标跟随」的用户也得能点猫。
+                    //    只在「光标在窗口里 + 窗口正穿透」时发，每两拍一次（~33ms）。
+                    if tick % 2 == 0 {
+                        if let (Some(g), Some((cx, cy))) = (geom, get_cursor_pos()) {
+                            if st.pet_ignoring_mouse.load(Ordering::Relaxed)
+                                && pet_hit_test(g, cx, cy)
+                            {
+                                let (px, py, _, _, sf) = g;
+                                let (wx, wy) = (px as f64 / sf, py as f64 / sf);
+                                #[cfg(target_os = "macos")]
+                                let (lx, ly) = (cx - wx, cy - wy);
+                                #[cfg(not(target_os = "macos"))]
+                                let (lx, ly) = (cx / sf - wx, cy / sf - wy);
+                                let _ = app_cursor
+                                    .emit("pet:cursor", serde_json::json!({ "x": lx, "y": ly }));
+                            }
+                        }
+                    }
                     let global_mouse = lock(&st.config).global_mouse;
                     // ⚠️ macOS 上**永远**轮询光标位置 ——
                     //    位置用 CGEventGetLocation 拿，不需要任何授权；
@@ -1814,22 +1971,32 @@ fn main() {
                                 .last_secret_state
                                 .swap(res.is_password, Ordering::Relaxed);
                             if prev != res.is_password {
-                                if let Some(win) = app_secret.get_webview_window("pet") {
-                                    let mut dir = 1;
-                                    if let (Ok(p), Ok(s), Ok(sf)) =
-                                        (win.outer_position(), win.outer_size(), win.scale_factor())
-                                    {
+                                // 密码框在猫的哪一侧 → 猫往反方向扭头。
+                                // 几何读缓存（不阻塞）；还没有缓存就按「在右边」处理。
+                                let dir = match cached_pet_geometry(&app_secret) {
+                                    Some((px, _, w, _, _sf)) => {
+                                        // macOS 的光标坐标是逻辑点、窗口几何是物理像素 → 要除以缩放比；
+                                        // Windows 两边都是物理像素，缩放比用不上。
                                         #[cfg(target_os = "macos")]
-                                        let cx = p.x as f64 / sf + (s.width as f64 / sf) / 2.0;
+                                        let sf = _sf;
+                                        #[cfg(target_os = "macos")]
+                                        let cx = px as f64 / sf + (w as f64 / sf) / 2.0;
                                         #[cfg(not(target_os = "macos"))]
-                                        let cx = p.x as f64 + s.width as f64 / 2.0;
-                                        dir = if res.cursor_x >= cx { 1 } else { -1 };
+                                        let cx = px as f64 + w as f64 / 2.0;
+                                        if res.cursor_x >= cx { 1 } else { -1 }
                                     }
-                                    let _ = app_secret.emit(
-                                        "pet:secret-state",
-                                        serde_json::json!({ "isPassword": res.is_password, "dir": dir }),
-                                    );
-                                }
+                                    None => 1,
+                                };
+                                // cursorX：光标的**系统**坐标（Windows 物理像素 / macOS 逻辑点）。
+                                // 演示窗口里那只猫不在桌宠窗口的位置上，它拿这个坐标按自己的位置重算方向。
+                                let _ = app_secret.emit(
+                                    "pet:secret-state",
+                                    serde_json::json!({
+                                        "isPassword": res.is_password,
+                                        "dir": dir,
+                                        "cursorX": res.cursor_x,
+                                    }),
+                                );
                             }
                         }
                     }

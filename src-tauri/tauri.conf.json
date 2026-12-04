@@ -4,7 +4,8 @@
   "version": "1.0.8",
   "identifier": "com.workbuddy.littlething.cat",
   "build": {
-    "frontendDist": "../frontend"
+    "frontendDist": "../frontend/dist",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "withGlobalTauri": true,

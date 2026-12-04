@@ -1,10 +1,15 @@
+import { createCat, type CatApi } from './cat';
+import { createAgentBubbles, activityOf } from './agent-bubble';
+import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
+
 // 桌宠渲染进程：只保留小猫本体、透明背景、输入跟随、鼠标穿透、拖动和右键菜单。
 (() => {
-  const stage = document.getElementById('stage');
+  // （#stage 在 pet.html 里是写死的；断言成非空，后面那些回调里就不用再判空了。）
+  const stage = document.getElementById('stage') as HTMLElement;
   const api = window.petAPI;
-  if (!stage || !api || !window.createCat) return;
+  if (!stage || !api || !createCat) return;
 
-  const DEFAULT = {
+  const DEFAULT: PetConfig = {
     language: 'zh',
     coat: 'jiba', skinId: '', showKeyboard: true, showMouse: true, leftMouse: false,
     sleepMinutes: 2, autoDemo: false, globalKeys: true, globalMouse: true, opacity: 1, scale: 1,
@@ -33,11 +38,28 @@
     // 跟「耳机模式」的区别：戴不戴耳机只看 headphoneMode + 有没有插耳机；
     // 飘不飘音符看的是这个开关 + 机器在不在出声。
     // 插着耳机听歌时飘的是歌词（macOS 有 now-playing 才有），没插耳机就只飘音符。
-    floatNotes: true
+    floatNotes: true,
+    // 下面这几项桌宠窗口自己不看，但类型上属于一份完整配置，给个默认免得判成 undefined。
+    debug: false, hotkeyOpenSettings: '', hotkeyTogglePet: '', skinUi: 'glass'
   };
-  let config = { ...DEFAULT, ...(api.getConfig() || {}) };
+  let config: PetConfig = { ...DEFAULT, ...(api.getConfig() || {}) };
 
-  let cat = null;
+  // 气泡栈（见 assets/agent-bubble.js）。先声明、后赋值：
+  // applyConfig 在它被赋值之前就会跑一次（换语言时要重画气泡）。
+  let bubbles: ReturnType<typeof createAgentBubbles> | null = null;
+  // 当前 AI 伴侣的状态（'idle' 表示没有会话在忙）—— 漫画式思考气泡看它决定显不显示。
+  let agentState = 'idle';
+
+  // 界面风格（glass 液态玻璃 / doodle 涂鸦）。气泡的配色跟着它走 ——
+  // 见 assets/agent-bubble-themes.css。
+  //
+  // 第一帧由 pet.html 头部的内联脚本按 URL 上的 ?theme= 定好（不闪）；
+  // 这里只管「之后变了」的情况：配置刷新、设置页推 `ui:theme-changed`。
+  function applyUiTheme(theme: string | null | undefined) {
+    document.documentElement.setAttribute('data-skin-ui', theme === 'doodle' ? 'doodle' : 'glass');
+  }
+
+  let created: CatApi | null = null;
   // 保密状态必须先于 applyConfig 声明。
   // applyConfig(config) 在下面就会被调用，它会读 secretActive；
   // 如果声明排在后面，let 的暂时性死区（TDZ）会抛 ReferenceError，
@@ -48,16 +70,43 @@
   // 而那套钩子是在下面注册的。
   let dragging = false;
   let mouseStillDown = false;   // 鼠标还按着没松
+
+  // 启动自检（C2 冒烟测试）。
+  //
+  // 第一帧真的画出来之后告诉主进程一声；渲染器起不来、抛异常、着色器编译失败
+  // 也报上去。CI 里 build-support/smoke.mjs 就是靠日志里的 `smoke: ready`
+  // 认出「真的跑起来了」，见到 `smoke: error` 直接判失败。
+  function smoke(kind: string, detail: string) {
+    if (api.smoke) api.smoke(kind, detail);
+  }
+  {
+    // three.js 的着色器编译失败走的是 console.error('THREE.WebGLProgram: Shader Error …')，
+    // 不是异常 —— 所以得把 console.error 也接上。
+    const origError = console.error.bind(console);
+    console.error = (...args: unknown[]) => {
+      origError(...args);
+      smoke('error', args.map(a => String(a)).join(' ').slice(0, 600));
+    };
+    addEventListener('error', e => smoke('error', `${e.message} @ ${e.filename}:${e.lineno}`));
+    addEventListener('unhandledrejection', e => smoke('error', 'unhandled rejection: ' + String(e.reason)));
+  }
+
   try {
-    cat = window.createCat(stage, {
+    created = createCat(stage, {
       coat: config.coat,
-      sleepMinutes: config.sleepMinutes
+      sleepMinutes: config.sleepMinutes,
+      onFirstFrame: () => {
+        const rev = created && created.editorMaterialState ? created.editorMaterialState().rev : '';
+        smoke('ready', 'first frame three r' + rev);
+      }
     });
   } catch (err) {
     console.error('桌宠启动失败：', err);
     return;
   }
-  if (!cat) return;
+  if (!created) return;
+  // 判过空了 —— 后面（包括所有回调里）一律用这个非空的引用。
+  const cat: CatApi = created;
   // 调试出口：把桌宠实例挂到 window 上，方便在 DevTools 里查状态
   // （降频档位 debugThrottle()、保密表演 debugSecret()、命中测试 hitCat()）。
   // 只读不改，不影响正常运行。
@@ -71,9 +120,9 @@
   //
   // 贴图是异步加载的：先换上纯色，图片到了再补上。这跟内建皮肤换色的
   // 观感一致，不会闪一下空白。
-  function wearUserSkin(skinId) {
+  function wearUserSkin(skinId: string) {
     if (!skinId || !api.getSkin) return false;
-    let skin = null;
+    let skin: any = null;
     try { skin = api.getSkin(); } catch (_) { skin = null; }
     if (!skin || !skin.id) return false;
     if (!cat.wearSkin) return false;
@@ -84,10 +133,11 @@
     return true;
   }
 
-  function applyConfig(next) {
+  function applyConfig(next: PetConfig | null | undefined) {
     config = { ...DEFAULT, ...next };
     const en = config.language === 'en';
     document.documentElement.lang = en ? 'en' : 'zh-CN';
+    applyUiTheme(config.skinUi);
     stage.setAttribute('aria-label', en ? 'LittleThing live demo' : '小叽的现场演示');
     // 保密模式被关掉时，立刻结束当前的保密表演
     if (!config.secretMode) exitSecret();
@@ -128,14 +178,56 @@
     // 音符/歌词是 DOM 元素，不跟着 three.js 的相机走 ——
     // 用一个 CSS 变量把倍数告诉样式表，字号和飘的距离自己乘上去。
     stage.style.setProperty('--scene-scale', String(Number(config.scale) || 1));
+    // 换了语言，气泡上的字也要跟着变 —— 气泡自己记着上一次的状态。
+    if (bubbles) bubbles.setLang(en ? 'en' : 'zh');
   }
   applyConfig(config);
   api.onConfig(applyConfig);
 
+  // ---------- AI 编程伴侣 ----------
+  //
+  // Claude Code 的 hook 把「现在在干什么」告诉后端，后端广播 agent:state。
+  // 这里只干两件事：猫怎么演（cat.setAgentState）+ 把负载交给气泡栈。
+  //
+  // ⚠ 猫睡着的时候**别把它叫醒** —— setAgentState 内部不碰 wake()，
+  //   所以后端说什么，猫最多「记着」，醒来还是平时的样子；
+  //   气泡照常显示（那是给用户看的，跟猫醒不醒没关系）。
+  //
+  // ⚠ 这是可选的：网页版（app.js）没有 onAgentState，桌面版后端还没上线时也没有。
+  //   没有就整段跳过，桌宠照旧。
+  //
+  // ⚠ `bubbles` 是在上面（applyConfig 之前）声明的 —— 换语言时要重画气泡，
+  //   而 applyConfig 在这行之前就已经跑过一次了。
+  const bubbleHost = document.getElementById('agentBubbles') as HTMLElement | null;
+  bubbles = bubbleHost ? createAgentBubbles(bubbleHost) : null;
+  function showAgentState(payload: AgentStatePayload) {
+    const p: Partial<AgentStatePayload> = payload || {};
+    const s = (p.state === 'working' || p.state === 'thinking' || p.state === 'waiting'
+      || p.state === 'error' || p.state === 'done') ? p.state : 'idle';
+    agentState = s;
+    // 第二个参数「在干什么」按工具名分（写代码 / 跑命令 / 读代码…），只影响敲键的节奏；
+    // 气泡上的文字用的是同一个分类（agent-bubble.js 里 activityOf）。
+    if (cat.setAgentState) cat.setAgentState(s, activityOf(p.detail || ''));
+    // 气泡画什么、叠几个，全在 assets/agent-bubble.js 里（试用页用的是同一份）。
+    if (bubbles) bubbles.update(p, config.language === 'en' ? 'en' : 'zh');
+  }
+  if (api.onAgentState) {
+    api.onAgentState(payload => {
+      // 负载：{ state, sessionId, sessions, detail?, source, at, sessionList? }
+      showAgentState(payload);
+    });
+  }
+  // 设置页切了界面风格 → 气泡跟着换一套配色。
+  //
+  // ⚠️ 只改外观，不往回存 —— 主进程已经存过了，再存一遍会引发「广播 → 又广播」的回环。
+  if (api.onUiThemeChanged) {
+    api.onUiThemeChanged(theme => applyUiTheme(theme));
+  }
+
   // ---------- 输入跟随 ----------
-  const held = new Set();
-  const heldAt = new Map();
-  const buttons = new Set();
+  const held = new Set<string>();
+  const heldAt = new Map<string, number>();
+  const buttons = new Set<string>();
   const push = () => cat.setInput(held, buttons);
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let mouseReleaseTimer = 0;
@@ -448,19 +540,134 @@
   // 只要还在按住鼠标，就不该中断：pointerup 才是拖动的真正终点。
   addEventListener('blur', () => { setTimeout(() => { if (!mouseStillDown) endDrag(); }, 0); });
 
-  // ---------- 鼠标穿透 ----------
-  // 透明窗口默认让鼠标事件穿透到桌面，只有指针在窗口范围内时才接收点击。
+  // ---------- 鼠标穿透：按物体裁决 ----------
+  // 透明处要**真正穿透** —— 只有猫、键盘、鼠标、气泡这些「看得见的东西」接鼠标，
+  // 空白处的点击落到下面的窗口上。拖动和右键菜单也只在这几样东西上触发。
   //
-  // ★ 这里原本有个死锁，是「点不动猫 / 一会能拖一会不能拖」的根本原因：
-  //   穿透状态是靠 document 的 mousemove 来切换的 —— 判断指针是否落在窗口内，
-  //   在内就关掉穿透。可是窗口一旦开启穿透，就再也收不到自己的 mousemove，
-  //   于是：穿透 → 收不到 mousemove → 无法判断 → 永远穿透。
-  // 表现就是「鼠标移到猫身上完全没反应，怎么点都点不动」。
+  // 裁决分两半：
+  //   · 渲染进程（这里）负责「光标下面有没有东西」—— 得做射线命中，只有我们知道；
+  //   · 主进程负责「现在穿不穿透」—— 窗口穿透时它照样拿得到光标位置
+  //     （见 main.rs 里那条 60Hz 光标线程），而且 set_ignore_cursor_events 只有它能调。
+  // 这里只在**结果变了**的时候上报一次，光标停着不动就没有任何 IPC。
   //
-  // 现在穿透的裁决权交给主进程：
-  // 主进程用 screen.getCursorScreenPoint() 直接问操作系统要光标位置，
-  // 再结合窗口 bounds 判断指针在不在窗口内 —— 完全不依赖窗口是否接收事件。
-  // 渲染进程这边不再自己裁决，避免和主进程的状态打架。
+  // ⚠️ 窗口穿透时收不到自己的 pointermove，所以光标位置有两条来路：
+  //   ① 主进程推的 `pet:cursor`（窗口正穿透、光标在窗口里时每 ~33ms 一条，窗口内的本地坐标）；
+  //   ② 窗口自己的 pointermove / pointerdown / pointerup（没穿透时）。
+  // 两条都要用 —— 只用 ① 的话，窗口一旦变成「不穿透」就再也没人告诉它光标在哪了。
+  let thoughtEl: HTMLDivElement | null = null;
+  const HIT_RADIUS = 10;          // 缓冲圈半径（像素）：猫的轮廓在呼吸 / 转头，边缘会抖
+  let hitOn: boolean | null = null;
+  let hitCursor: { x: number; y: number } | null = null;
+
+  // 光标下有没有东西：猫 / 键盘 / 鼠标 / 气泡。
+  // 气泡是 DOM 元素（不在 three 的场景里），所以单独拿它们的矩形比一下。
+  function onObject(clientX: number, clientY: number): boolean {
+    const inRect = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && clientX >= r.left && clientX <= r.right
+        && clientY >= r.top && clientY <= r.bottom;
+    };
+    const host = document.getElementById('agentBubbles');
+    if (host) for (const el of Array.from(host.children)) if (inRect(el)) return true;
+    if (thoughtEl && !thoughtEl.hidden) {
+      for (const el of Array.from(thoughtEl.children)) if (inRect(el)) return true;
+    }
+    const canvas = stage.querySelector('canvas');
+    if (!canvas) return false;
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    // 轻量命中：正中心一次 + 一圈 8 个方向（hitTest 那套 32 方向的大范围探测太贵，
+    // 而这个每 33~100ms 就要跑一次）。
+    // ⚠️ cat.hitNear 收的是**视口坐标**（它自己会减掉画布的矩形），别在这儿再减一次。
+    if (cat.hitNear) return cat.hitNear(clientX, clientY, HIT_RADIUS);
+    return !!hitAt(clientX, clientY);
+  }
+
+  function probeHit() {
+    if (!hitCursor) return;
+    const on = onObject(hitCursor.x, hitCursor.y);
+    if (on === hitOn) return;
+    hitOn = on;
+    if (api.setHit) api.setHit(on);
+  }
+
+  if (api.onCursor) {
+    api.onCursor(({ x, y }) => {
+      if (dragging) return;
+      hitCursor = { x, y };
+      probeHit();
+    });
+  }
+  // 窗口自己的事件：没穿透时它们才是最新的光标位置。
+  // 拖动期间不测 —— 主进程在拖动时强制不穿透，测了也没用。
+  const remember = (e: PointerEvent) => {
+    if (dragging) return;
+    hitCursor = { x: e.clientX, y: e.clientY };
+    probeHit();
+  };
+  addEventListener('pointermove', remember);
+  addEventListener('pointerdown', remember);
+  addEventListener('pointerup', remember);
+
+  // 每 100ms 用最后已知的光标位置重测一次。
+  //   · 命中要**续期**：光标停在猫身上不动时没有任何事件，不续期的话主进程那边
+  //     500ms 后会以为光标已经走了，窗口闪回穿透；
+  //   · 顺带跟上变化：气泡冒出来 / 消失了、猫的姿势变了、光标其实早就移开了
+  //     （窗口不穿透时收不到 pointerleave）—— 都靠这一下补上。
+  setInterval(() => {
+    if (dragging || !hitCursor) return;
+    const on = onObject(hitCursor.x, hitCursor.y);
+    if (on !== hitOn) {
+      hitOn = on;
+      if (api.setHit) api.setHit(on);
+    } else if (on && api.setHit) {
+      api.setHit(true);
+    }
+  }, 100);
+
+  // ---------- 漫画式思考气泡 ----------
+  // 「思考中」时脑袋右上方冒出一串由小变大的白泡 + 一朵大云 —— 漫画里想事情的样子。
+  // DOM 元素（不进 three 的场景），样式在 assets/agent-bubble-core.css 的 `.thought`。
+  // 每帧把猫头重新投影一次，气泡跟着头走（猫会呼吸、转头、歪头）。
+  thoughtEl = document.createElement('div');
+  thoughtEl.className = 'thought';
+  thoughtEl.hidden = true;
+  thoughtEl.setAttribute('aria-hidden', 'true');
+  // 三个圆（由小到大）+ 一朵云。云是「深色大一圈 + 白色」两层圆叠出来的描边。
+  const cloud = (r: number) => [[20, 30, 11.5], [34, 18, 13.5], [50, 26, 12.5], [36, 32, 11.5], [58, 34, 7.5], [14, 36, 6.5]]
+    .map(([cx, cy, rr]) => `<circle cx="${cx}" cy="${cy}" r="${(rr + r).toFixed(1)}"/>`).join('');
+  thoughtEl.innerHTML = '<i></i><i></i><i></i><b><svg class="thought-cloud" viewBox="0 0 72 46">'
+    + `<g class="o">${cloud(2.5)}</g><g class="f">${cloud(0)}</g></svg></b>`;
+  // 插在最前面：气泡栈（#agentBubbles）盖在它上面。
+  stage.insertBefore(thoughtEl, stage.firstChild);
+  let thoughtShown = false;
+  function trackThought() {
+    // 用户接管操作时气泡保留（跟头顶那串状态气泡一致）；保密模式必须藏起来。
+    const want = agentState === 'thinking' && !secretActive;
+    if (want !== thoughtShown) {
+      thoughtShown = want;
+      if (thoughtEl) thoughtEl.hidden = !want;
+    }
+    if (want && thoughtEl && cat.headScreenBox) {
+      const box = cat.headScreenBox();
+      const canvas = stage.querySelector('canvas');
+      if (box && canvas) {
+        const cr = canvas.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+        const s = Number(config.scale) || 1;
+        // 锚点：脑袋右侧边缘往外一点、耳朵和脸蛋之间的高度。
+        // 小圆从这儿斜着往右上冒（见 agent-bubble-core.css 的 .thought）——
+        // 不能从头顶往上冒：那儿是状态气泡栈，小圆会被它盖住。
+        const x = (cr.left - sr.left) + box.right + 5 * s;
+        const y = (cr.top - sr.top) + box.top + (box.bottom - box.top) * 0.45;
+        // 云朵从锚点往上 58px、往右 142px —— 夹一下，别让它飘到窗口外面去
+        //（猫转头 / 伸懒腰时脑袋会挪）。
+        const maxX = Math.max(0, sr.width - 146 * s);
+        thoughtEl.style.transform = `translate(${Math.min(maxX, Math.max(0, x)).toFixed(1)}px, ${Math.max(60 * s, y).toFixed(1)}px)`;
+      }
+    }
+    requestAnimationFrame(trackThought);
+  }
+  requestAnimationFrame(trackThought);
 
   // ---------- 右键菜单 ----------
   // 在猫身或键盘/鼠标范围内点右键，弹出跟任务栏托盘一样的菜单。
@@ -479,11 +686,11 @@
 
   // ---------- 耳机监听与耳机飘歌词 ----------
   (() => {
-    let hpState = (api.getHeadphoneState && api.getHeadphoneState()) || {
-      connected: false, audioActive: false, playing: false, title: '', artist: '', position: 0, lyrics: ''
+    let hpState: HeadphoneState = (api.getHeadphoneState && api.getHeadphoneState()) || {
+      connected: false, deviceName: '', audioActive: false, playing: false, title: '', artist: '', position: 0, lyrics: ''
     };
     let syncedAt = Date.now();
-    const lyricCache = new Map(); // key -> { synced: [{time, text}], plain: [text] } | null
+    const lyricCache = new Map<string, { synced: Array<{ time: number; text: string }>; plain: string[] } | null>();
     let lastTrackKey = '';
     let lastLyricKey = '';
     let lastPlainAt = 0;
@@ -493,7 +700,7 @@
     let noteSide = 1;
     let noteTimer = 0;
     let lyricTimer = 0;
-    let charTimers = [];
+    let charTimers: Array<ReturnType<typeof setTimeout>> = [];
     const CHAR_COLORS = ['#ff6b7a', '#ffb703', '#5bc0eb', '#a3e635', '#f472b6'];
     let colorIdx = 0;
 
@@ -509,9 +716,9 @@
         .trim() || String(title || '').trim();
     }
 
-    function parseLrc(raw) {
-      const synced = [];
-      const plain = [];
+    function parseLrc(raw: string) {
+      const synced: Array<{ time: number; text: string }> = [];
+      const plain: string[] = [];
       for (const line of String(raw || '').split(/\r?\n/)) {
         const m = line.match(/^\s*\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)$/);
         if (m) {
@@ -530,14 +737,14 @@
       return { synced, plain };
     }
 
-    function pickBestSearchHit(list) {
+    function pickBestSearchHit(list: any) {
       if (!Array.isArray(list) || !list.length) return null;
       const withSynced = list.find(it => it && it.syncedLyrics);
       if (withSynced) return withSynced;
       return list.find(it => it && it.plainLyrics) || null;
     }
 
-    async function ensureLyrics(title, artist) {
+    async function ensureLyrics(title: string, artist?: string) {
       if (!title) return null;
       const key = `${title}\0${artist || ''}`;
       if (lyricCache.has(key)) return lyricCache.get(key);
@@ -594,8 +801,8 @@
       return lyricCache.get(key) || null;
     }
 
-    function spawnFloat(className, text, side) {
-      if (!cat || !cat.headphonePos || reduceMotion) return;
+    function spawnFloat(className: string, text: string, side: number) {
+      if (!cat.headphonePos || reduceMotion) return;
       const pos = cat.headphonePos(side);
       const el = document.createElement('div');
       el.className = className;
@@ -618,7 +825,7 @@
       setTimeout(() => el.remove(), className === 'note-float' ? 2150 : 2350);
     }
 
-    function emitLyricChars(line, durationSec) {
+    function emitLyricChars(line: string, durationSec: number) {
       clearCharQueue();
       const chars = [...String(line || '')].filter(ch => !/[\s,，。！？、.!?;；:："'()（）\[\]【】~～\-—·]/.test(ch));
       if (!chars.length) return;
@@ -721,7 +928,7 @@
       }
     }
 
-    function onHeadphoneUpdate(next) {
+    function onHeadphoneUpdate(next: HeadphoneState) {
       if (!next) return;
       const trackKey = `${next.title || ''}\0${next.artist || ''}`;
       syncedAt = Date.now();

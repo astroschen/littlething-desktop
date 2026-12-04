@@ -11,11 +11,24 @@
     "url": "https://github.com/astroschen/littlething-desktop.git"
   },
   "scripts": {
+    "typecheck": "tsc --noEmit -p frontend/tsconfig.json",
+    "build": "vite build --config frontend/vite.config.ts",
+    "dev": "vite --config frontend/vite.config.ts",
+    "build:web": "node build-support/build-web.mjs",
     "test": "node build-support/test.mjs",
-    "tauri:dev": "tauri dev",
+    "smoke": "node build-support/smoke.mjs",
+    "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "tauri:build": "build-support\\build-windows-gnu.bat",
     "build:win": "build-support\\build-tauri.bat",
     "build:mac": "tauri build --bundles dmg",
     "build:linux": "tauri build --bundles deb"
+  },
+  "dependencies": {
+    "three": "0.162.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.162.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
   }
 }

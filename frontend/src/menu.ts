@@ -1,3 +1,5 @@
+import type { MenuItem } from './bridge';
+
 // menu.js — 自绘右键菜单的渲染逻辑
 //
 // ⚠️ 为什么不用系统原生菜单：
@@ -9,10 +11,10 @@
 
 (() => {
   const api = window.menuAPI;
-  if (!api) return;
+  const menuEl = document.getElementById('menu') as HTMLElement;
+  if (!api || !menuEl) return;
 
-  const menuEl = document.getElementById('menu');
-  let items = [];
+  let items: MenuItem[] = [];
   // 键盘高亮的位置。-1 = 没有高亮任何一项。
   //
   // ⚠️ 必须在每次 render() 时**归零**。
@@ -43,7 +45,7 @@
     setTheme('glass');
   }
 
-  function render(list) {
+  function render(list: MenuItem[]) {
     items = Array.isArray(list) ? list : [];
     // 每次重绘都要把高亮清掉 —— 见上面 cursor 的注释。
     cursor = -1;
@@ -135,7 +137,7 @@
   //   用户习惯按 Esc 关菜单、方向键选，不做就等于降级了。
   //   （cursor 的声明在上面，跟 items 放在一起。）
   function move(delta) {
-    const selectable = [...menuEl.querySelectorAll('.mi')];
+    const selectable = [...menuEl.querySelectorAll<HTMLElement>('.mi')];
     if (!selectable.length) return;
     cursor = (cursor + delta + selectable.length) % selectable.length;
     selectable.forEach((el, i) => {
@@ -160,7 +162,7 @@
       move(-1);
     } else if (e.key === 'Enter' && cursor >= 0) {
       e.preventDefault();
-      const el = menuEl.querySelectorAll('.mi')[cursor];
+      const el = menuEl.querySelectorAll<HTMLElement>('.mi')[cursor];
       if (el) el.click();
     }
   });
@@ -171,7 +173,7 @@
   //   （鼠标事件全在别的窗口上）。所以主进程那边监听 blur 来关。
   //   这里只处理「点在菜单自己窗口的空白处」（面板没填满窗口时）。
   document.addEventListener('mousedown', e => {
-    if (!menuEl.contains(e.target) && api.close) api.close();
+    if (!menuEl.contains(e.target as Node) && api.close) api.close();
   });
 
   // 暴露给测试用。

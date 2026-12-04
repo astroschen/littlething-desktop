@@ -31,7 +31,7 @@
 // it builds, no state.
 // ---------------------------------------------------------------------------
 
-window.createSkins = function () {
+export function createSkins() {
 
   // -------------------------------------------------------------------------
   // Coats — the built-in skins.
@@ -89,7 +89,8 @@ window.createSkins = function () {
   //
   // The labels are the Chinese names shown next to each slider.
   // -------------------------------------------------------------------------
-  const SHAPE = [
+  // [键, 中文名, 最小值, 最大值, 默认值]
+  const SHAPE: Array<[string, string, number, number, number]> = [
     ['headSize', '头的大小', 0.75, 1.5, 0.86], ['headW', '头的宽度', 0.8, 1.35, 0.94], ['headH', '头的高度', 0.75, 1.25, 1.01], ['neck', '头的高低', -0.3, 0.3, 0.02], ['neckW', '脖子宽度', 0.8, 2.2, 1.31],
     ['earSize', '耳朵大小', 0.5, 1.6, 1.05], ['earSpread', '耳朵间距', 0.6, 1.4, 0.95], ['eyeSize', '眼睛大小', 0.6, 1.8, 1.2], ['eyeSpread', '眼睛间距', 0.6, 1.5, 0.9], ['eyeY', '眼睛高低', -0.25, 0.4, 0.31], ['eyeTilt', '眼睛角度', -0.7, 0.7, -0.08],
     ['bodyW', '身体宽度', 0.7, 1.5, 0.86], ['bodyH', '身体高度', 0.8, 1.3, 0.98],
@@ -421,12 +422,12 @@ window.createSkins = function () {
   // list:  use this list instead of COATS. The skin picker shows the built-in
   //        coats plus the user's own skins; only the caller knows what the
   //        user made, so the caller owns that list.
-  function renderCoatButtons(container, onPick, opts) {
+  function renderCoatButtons(container: HTMLElement | null, onPick: ((id: string, btn: HTMLButtonElement) => void) | null, opts: { list?: any[]; current?: string; short?: boolean } = {}) {
     if (!container) return [];
     const o = opts || {};
     const list = o.list || COATS;
     container.innerHTML = '';
-    const out = [];
+    const out: HTMLButtonElement[] = [];
     for (const c of list) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -494,4 +495,6 @@ window.createSkins = function () {
     // half of "what the desk looks like" — same picker, same data shape.
     WALLS: [['浅色桌面', 'transparent', '#e9ebb6'], ['深色桌面', '#1f2226', '#454c57'], ['蓝色桌面', '#2f5d8a', '#454c57'], ['照片桌面', 'linear-gradient(135deg,#3b2f4a,#b8693f 55%,#e9c46a)', '#454c57']]
   };
-};
+}
+
+export type SkinsApi = ReturnType<typeof createSkins>;

@@ -18,9 +18,26 @@
 // 8. 键盘可达：Tab 顺序、Esc 取消、Cmd/Ctrl+S 保存。
 // ---------------------------------------------------------------------------
 
-window.createSkinEditor = function (host, options = {}) {
-  const skins = window.createSkins();
-  const el = (tag, cls, text) => {
+import { createSkins } from './skins';
+import { createCat, type CatApi } from './cat';
+
+/** 皮肤编辑器（面板本身）跟宿主之间约好的回调和数据。 */
+export interface SkinEditorOptions {
+  /** 保存。返回 false = 宿主没存成（编辑器会提示，别把界面当成功）。 */
+  onSave?: (skin: any) => boolean | void;
+  onDelete?: ((skin: any) => void) | null;
+  /** 「保存并穿上」成功 = 'saved' + 皮肤；点取消 = 'cancel'。 */
+  onDone?: ((status: 'saved' | 'cancel', skin?: any) => void) | null;
+  /** 宿主管持久化的界面风格（`glass` / `doodle`）。 */
+  onUiTheme?: (id: string) => void;
+  /** 用户自己的皮肤列表。 */
+  skins?: any[];
+  uiTheme?: string;
+}
+
+export function createSkinEditor(host: HTMLElement, options: SkinEditorOptions = {}) {
+  const skins = createSkins();
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, text?: string | null): HTMLElementTagNameMap[K] => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text != null) n.textContent = text;
@@ -49,7 +66,7 @@ window.createSkinEditor = function (host, options = {}) {
     glass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M6.5 15.5c2.6-1.2 4.2-4.2 7-5.5"/><path d="M7 7.5h5"/></svg>',
     doodle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c2.2-3.4 4.4 1.8 6.6-1.2S12 20 14.2 15.6 18.6 12 21 9.4"/><path d="M14.5 3.6l5.9 5.9-8.2 8.2-5.9-5.9z"/></svg>',
   };
-  const icon = (name, cls) => {
+  const icon = (name: string, cls?: string): HTMLSpanElement => {
     const s = document.createElement('span');
     s.className = cls || 'sk-ico';
     s.innerHTML = ICON[name] || '';
@@ -106,7 +123,9 @@ window.createSkinEditor = function (host, options = {}) {
     { key: 'erase', label: '擦除', icon: 'erase' },
   ];
 
-  const BASES = [
+  // 左栏「基础皮肤」列的条目。`mine` = 用户自己的皮肤（而不是内置那 10 款）。
+  type BaseChoice = { id: string; label: string; fur: string; mine?: boolean };
+  const BASES: BaseChoice[] = [
     { id: '', label: '空白（从零开始）', fur: '#c9ccd2' },
     ...skins.COATS.map(c => ({ id: c.id, label: c.name, fur: c.fur })),
   ];
@@ -132,14 +151,16 @@ window.createSkinEditor = function (host, options = {}) {
     { id: 'tail', label: '尾巴', keys: ['tailThick'] },
   ];
 
-  let cat = null;
-  let draft = null;
+  // 预览里的那只猫（cat.ts 的 createCat 返回的那一包接口）。
+  let cat: CatApi | null = null;
+  // 正在编辑的那份皮肤。形状跟 skins.ts 的 normalizeCustom 一致。
+  let draft: any = null;
   let slot = 'body';
   let tool = 'brush';
   let brushColor = '#e05a4a';
   let brushSize = 24;
   let painting = false;
-  let strokePts = null;
+  let strokePts: number[][] | null = null;
   let dirty = false;
   let TEX_MAX = 512;
 
@@ -147,10 +168,14 @@ window.createSkinEditor = function (host, options = {}) {
   let onDelete = options.onDelete || null;
   let onDone = options.onDone || null;
 
-  let mySkins = [];
+  let mySkins: any[] = [];
   if (Array.isArray(options.skins)) mySkins = options.skins.slice();
 
-  function baseDescriptor(id) {
+  // 「底子」有两种：内置的某一款（按 id），或者用户自己的某件皮肤（按整件）。
+  // cat.ts 的 editorBegin / editorRebase 认的就是这两种形状。
+  type BaseDescriptor = { kind: 'skin'; skin: any } | { kind: 'coat'; id: string };
+
+  function baseDescriptor(id: string): BaseDescriptor | null {
     if (!id) return null;
     const mine = mySkins.find(s => s && s.id === id);
     if (mine) return { kind: 'skin', skin: mine };
@@ -204,7 +229,7 @@ window.createSkinEditor = function (host, options = {}) {
   const uiSwitch = el('div', 'sk-uiswitch');
   uiSwitch.setAttribute('role', 'group');
   uiSwitch.setAttribute('aria-label', '界面风格');
-  const uiBtns = {};
+  const uiBtns: Record<string, HTMLButtonElement> = {};
   for (const def of UI_THEMES) {
     const b = el('button', 'sk-uibtn');
     b.type = 'button';
@@ -265,11 +290,11 @@ window.createSkinEditor = function (host, options = {}) {
   // 视觉本身全在 CSS 里（editor-themes.css 按属性门控），所以这里
   // 不需要碰任何一个样式属性 —— 也就不可能漏掉某个元素。
   // ---------------------------------------------------------------------------
-  let uiTheme = UI_THEMES.some(t => t.id === options.uiTheme)
-    ? options.uiTheme
+  let uiTheme: string = UI_THEMES.some(t => t.id === options.uiTheme)
+    ? options.uiTheme as string
     : DEFAULT_UI_THEME;
 
-  function setUiTheme(id, opts) {
+  function setUiTheme(id: string, opts?: { silent?: boolean }) {
     if (!UI_THEMES.some(t => t.id === id)) return;
     // ⚠️ opts.silent = 只改外观，不触发持久化。
     //   用途：从「别的窗口广播过来的风格变化」同步时用 ——
@@ -413,7 +438,7 @@ window.createSkinEditor = function (host, options = {}) {
 
   // ---------- 配色面板 ----------
   const colorList = el('div', 'sk-colors');
-  const colorInputs = {};
+  const colorInputs: Record<string, HTMLInputElement> = {};
   for (const c of COLORS) {
     const row = el('label', 'sk-colorrow');
     row.title = c.hint;
@@ -426,11 +451,14 @@ window.createSkinEditor = function (host, options = {}) {
     colorList.appendChild(row);
     colorInputs[c.key] = sw;
     sw.addEventListener('input', () => {
-      if (!draft) return;
+      if (!draft || !cat) return;
       cat.editorSet(c.key, sw.value);
       markDirty();
     });
   }
+
+  // 一行体型滑杆：参数键、滑杆本身、右边的数值。
+  type ShapeRow = { key: string; input: HTMLInputElement; val: HTMLSpanElement };
 
   // ---------- 体型面板 ----------
   const shapePanel = el('div', 'sk-panel');
@@ -443,7 +471,7 @@ window.createSkinEditor = function (host, options = {}) {
   shapeTop.appendChild(btnResetShape);
   shapePanel.appendChild(shapeTop);
 
-  const shapeGroups = [];
+  const shapeGroups: ShapeRow[][] = [];
   const shapeGroupsWrap = el('div', 'sk-shapegroups');
   // 7 个分组排成 4 列 × 2 行（按用户截图）。
   //
@@ -465,7 +493,7 @@ window.createSkinEditor = function (host, options = {}) {
     ['head', 'tail'],
     ['eye'],
   ];
-  const groupById = {};
+  const groupById: Record<string, { id: string; label: string; keys: string[] }> = {};
   for (const g of SHAPE_GROUPS) groupById[g.id] = g;
 
   for (const colIds of SHAPE_COLS) {
@@ -479,7 +507,7 @@ window.createSkinEditor = function (host, options = {}) {
       const head = el('div', 'sk-shapeghead');
       head.appendChild(el('span', 'sk-shapegname', g.label));
       const bodyEl = el('div', 'sk-shapebody');
-      const rows = [];
+      const rows: ShapeRow[] = [];
       for (const key of g.keys) {
         const spec = skins.SHAPE.find(s => s[0] === key);
         if (!spec) continue;
@@ -493,7 +521,7 @@ window.createSkinEditor = function (host, options = {}) {
         input.setAttribute('aria-label', spec[1]);
         const val = el('span', 'sk-val', '');
         input.addEventListener('input', () => {
-          if (!draft) return;
+          if (!draft || !cat) return;
           cat.editorSet('shape.' + spec[0], +input.value);
           val.textContent = (+input.value).toFixed(2);
           markDirty();
@@ -519,7 +547,7 @@ window.createSkinEditor = function (host, options = {}) {
 
   // 部位槽位 —— 带缩略图
   const slotRow = el('div', 'sk-slotrow');
-  const slotBtns = {};
+  const slotBtns: Record<string, HTMLButtonElement> = {};
   for (const s of SLOTS) {
     const b = el('button', 'sk-slot');
     b.type = 'button';
@@ -575,7 +603,7 @@ window.createSkinEditor = function (host, options = {}) {
   paintRow.appendChild(canvasWrap);
   // 工具行：SVG 图标 + 文字
   const toolRow = el('div', 'sk-toolrow');
-  const toolBtns = {};
+  const toolBtns: Record<string, HTMLButtonElement> = {};
   for (const t of TOOLS) {
     const b = el('button', 'sk-tool');
     b.type = 'button';
@@ -660,9 +688,9 @@ window.createSkinEditor = function (host, options = {}) {
 
   // ---------------- the painting canvas ----------------
 
-  const pctx = paintCanvas.getContext('2d');
+  const pctx = paintCanvas.getContext('2d') as CanvasRenderingContext2D;
 
-  function drawChecker(g, w, h) {
+  function drawChecker(g: CanvasRenderingContext2D, w: number, h: number) {
     const n = 16;
     for (let y = 0; y < h; y += n) {
       for (let x = 0; x < w; x += n) {
@@ -706,7 +734,7 @@ window.createSkinEditor = function (host, options = {}) {
   // 就够了，比直接对 512×512 的源 canvas 编码快得多。
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = thumbCanvas.height = 64;
-  const thumbCtx = thumbCanvas.getContext('2d');
+  const thumbCtx = thumbCanvas.getContext('2d') as CanvasRenderingContext2D;
   let thumbTimer = 0;
 
   function updateSlotThumbs() {
@@ -714,7 +742,7 @@ window.createSkinEditor = function (host, options = {}) {
     for (const s of SLOTS) {
       const btn = slotBtns[s.key];
       if (!btn) continue;
-      const thumb = btn.querySelector('.sk-slothumb');
+      const thumb = btn.querySelector<HTMLElement>('.sk-slothumb');
       if (!thumb) continue;
       const src = cat.editorCanvas(s.key);
       if (!src) continue;
@@ -735,6 +763,7 @@ window.createSkinEditor = function (host, options = {}) {
   }
 
   function drawLiveCanvas() {
+    if (!cat) return;
     const src = cat.editorCanvas ? cat.editorCanvas(slot) : null;
     if (!src) return;
     pctx.clearRect(0, 0, paintCanvas.width, paintCanvas.height);
@@ -742,7 +771,7 @@ window.createSkinEditor = function (host, options = {}) {
     pctx.drawImage(src, 0, 0, paintCanvas.width, paintCanvas.height);
   }
 
-  function pointerAt(e) {
+  function pointerAt(e: PointerEvent): number[] {
     const r = paintCanvas.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width;
     const y = (e.clientY - r.top) / r.height;
@@ -759,8 +788,8 @@ window.createSkinEditor = function (host, options = {}) {
   //
   // ⚠️ 「填充」工具不画圈 —— 填充没有笔宽的概念，画个圈只会误导。
   // ⚠️ 擦除工具**要**画圈（它也是按笔宽擦的）。
-  let lastBrushEvent = null;
-  function updateBrushCursor(e) {
+  let lastBrushEvent: PointerEvent | null = null;
+  function updateBrushCursor(e: PointerEvent) {
     if (!draft || tool === 'fill') { brushCursor.hidden = true; return; }
     lastBrushEvent = e;
     const r = paintCanvas.getBoundingClientRect();
@@ -794,7 +823,7 @@ window.createSkinEditor = function (host, options = {}) {
   }
 
   paintCanvas.addEventListener('pointerdown', e => {
-    if (!draft) return;
+    if (!draft || !cat) return;
     paintCanvas.setPointerCapture(e.pointerId);
     const p = pointerAt(e);
     updateBrushCursor(e);
@@ -816,7 +845,7 @@ window.createSkinEditor = function (host, options = {}) {
     // ⚠️ 先更新光标 —— 即使没在画（painting=false）也要跟着鼠标走，
     //   否则用户把笔调粗之后，光圈会消失，看不出大小。
     updateBrushCursor(e);
-    if (!painting) return;
+    if (!painting || !strokePts || !cat) return;
     const p = pointerAt(e);
     const last = strokePts[strokePts.length - 1];
     if (Math.abs(p[0] - last[0]) < 0.004 && Math.abs(p[1] - last[1]) < 0.004) return;
@@ -826,7 +855,7 @@ window.createSkinEditor = function (host, options = {}) {
   });
 
   const endStroke = () => {
-    if (!painting) return;
+    if (!painting || !cat) return;
     painting = false;
     if (strokePts && strokePts.length) {
       cat.editorPaint(slot, [currentStrokeOp()]);
@@ -854,23 +883,23 @@ window.createSkinEditor = function (host, options = {}) {
   });
   sizeInput.addEventListener('input', () => {
     brushSize = +sizeInput.value;
-    sizeVal.textContent = brushSize;
+    sizeVal.textContent = String(brushSize);
     // ⚠️ 笔宽变了，光圈要**立刻**变粗细 —— 不然用户得挪一下鼠标
     //   才知道新笔有多大。lastBrushEvent 记着上一次的位置。
     if (lastBrushEvent) updateBrushCursor(lastBrushEvent);
   });
   btnUndo.addEventListener('click', () => {
-    if (!draft) return;
+    if (!draft || !cat) return;
     if (cat.editorUndo(slot)) { markDirty(); refreshCanvas(); }
   });
   btnClear.addEventListener('click', () => {
-    if (!draft) return;
+    if (!draft || !cat) return;
     if (cat.editorClearStrokes(slot)) { markDirty(); refreshCanvas(); }
   });
 
   // ---------------- the basic skin ----------------
 
-  function renderBaseList(currentId) {
+  function renderBaseList(currentId: string) {
     baseList.innerHTML = '';
     const choices = baseChoices();
     let lastMine = false;
@@ -896,7 +925,7 @@ window.createSkinEditor = function (host, options = {}) {
     }
   }
 
-  function pickBase(id) {
+  function pickBase(id: string) {
     if (!cat || !draft) return;
     const cur = cat.editorBase ? cat.editorBase() : '';
     if (id === cur) return;
@@ -916,11 +945,11 @@ window.createSkinEditor = function (host, options = {}) {
 
   // ---------------- the proportions ----------------
 
-  const shapeRows = [];
+  const shapeRows: ShapeRow[] = [];
   for (const g of shapeGroups) for (const r of g) shapeRows.push(r);
 
   btnResetShape.addEventListener('click', () => {
-    if (!draft) return;
+    if (!draft || !cat) return;
     for (const spec of skins.SHAPE) cat.editorSet('shape.' + spec[0], spec[4]);
     syncShapeControls();
     markDirty();
@@ -952,7 +981,7 @@ window.createSkinEditor = function (host, options = {}) {
   // ---------------- saving ----------------
 
   btnSave.addEventListener('click', () => {
-    if (!draft) return;
+    if (!draft || !cat) return;
     const exported = cat.editorExport(+resSel.value);
     if (!exported) return;
     exported.id = draft.id;
@@ -983,7 +1012,7 @@ window.createSkinEditor = function (host, options = {}) {
     if (!deleteArmed) {
       deleteArmed = true;
       btnDelete.classList.add('armed');
-      btnDelete.lastChild.textContent = '确定删除？';
+      (btnDelete.lastChild as HTMLElement).textContent = '确定删除？';
       clearTimeout(deleteTimer);
       deleteTimer = setTimeout(disarmDelete, 3200);
       return;
@@ -994,10 +1023,10 @@ window.createSkinEditor = function (host, options = {}) {
   function disarmDelete() {
     deleteArmed = false;
     btnDelete.classList.remove('armed');
-    btnDelete.lastChild.textContent = '删除';
+    (btnDelete.lastChild as HTMLElement).textContent = '删除';
   }
   host.addEventListener('click', e => {
-    if (deleteArmed && !btnDelete.contains(e.target)) disarmDelete();
+    if (deleteArmed && !btnDelete.contains(e.target as Node)) disarmDelete();
   });
 
   // ---------------- keyboard ----------------
@@ -1011,9 +1040,9 @@ window.createSkinEditor = function (host, options = {}) {
 
   // ---------------- the public interface ----------------
 
-  function open(base) {
+  function open(base?: string | BaseDescriptor | null) {
     if (!cat) {
-      cat = window.createCat(stage, { coat: 'jiba', sleepMinutes: 999 });
+      cat = createCat(stage, { coat: 'jiba', sleepMinutes: 999 });
       if (!cat) return null;
       cat.setOptions({ showKeyboard: false, showMouse: false, followKeys: false });
     }
@@ -1054,7 +1083,7 @@ window.createSkinEditor = function (host, options = {}) {
     if (cat) cat.editorEnd(null);
   }
 
-  function openById(id) {
+  function openById(id: string) {
     return open(baseDescriptor(id || ''));
   }
 
@@ -1080,4 +1109,6 @@ window.createSkinEditor = function (host, options = {}) {
     set onDelete(fn) { onDelete = fn; },
     set onDone(fn) { onDone = fn; },
   };
-};
+}
+
+export type SkinEditorApi = ReturnType<typeof createSkinEditor>;

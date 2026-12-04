@@ -1,0 +1,97 @@
+/* ---------------------------------------------------------------------------
+ * agent-bubble-themes.css — 气泡栈的**主题层**
+ *
+ *   [data-skin-ui="glass"]  B 液态玻璃（macOS Liquid Glass）
+ *   [data-skin-ui="doodle"] C 卡通涂鸦（手绘涂鸦本）
+ *
+ * 跟设置页、右键菜单、皮肤编辑器用同一套变量（assets/ui-theme-vars.css），
+ * 切换风格时气泡跟着换 —— pet.js 收到 `ui:theme-changed` 就改 <html> 上的属性。
+ *
+ * ⚠️ 桌宠窗口是**透明**的：气泡浮在用户的壁纸上，
+ *    所以两套主题的底色都不能太透 ——
+ *    玻璃是「一层白高光 + 状态色」，涂鸦是「实心纸色 + 墨线 + 错位阴影」。
+ *
+ * ⚠️ 每种状态一个色调（--ab-tone），一眼分得出「在干活」还是「在等你」。
+ *    玻璃只换底色、边框和字色不动；涂鸦换的是整块纸的颜色。
+ * ------------------------------------------------------------------------- */
+
+/* ===========================================================================
+   B 液态玻璃
+   =========================================================================== */
+:root[data-skin-ui="glass"] .agent-bubble {
+  /* 上面一层白高光（玻璃的「反光」），下面一层状态色 */
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .62), rgba(255, 255, 255, .20)),
+    var(--ab-tone, var(--ui-panel-2));
+  border-color: var(--ui-stroke);
+  border-radius: 999px;
+  color: var(--ui-text);
+  font-family: var(--ui-font-round);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  box-shadow:
+    0 1px 0 0 var(--ui-stroke) inset,
+    0 6px 18px rgba(0, 0, 0, .14),
+    0 1px 4px rgba(0, 0, 0, .08);
+}
+:root[data-skin-ui="glass"] .agent-bubble[data-tone="working"]  { --ab-tone: rgba(186, 220, 255, .86); }
+:root[data-skin-ui="glass"] .agent-bubble[data-tone="thinking"] { --ab-tone: rgba(226, 204, 255, .86); }
+:root[data-skin-ui="glass"] .agent-bubble[data-tone="waiting"]  { --ab-tone: rgba(255, 223, 168, .88); }
+:root[data-skin-ui="glass"] .agent-bubble[data-tone="done"]     { --ab-tone: rgba(188, 242, 208, .86); }
+:root[data-skin-ui="glass"] .agent-bubble[data-tone="error"]    { --ab-tone: rgba(255, 198, 194, .88); }
+
+/* 「还有 N 个」：没有状态色，一颗素玻璃 */
+:root[data-skin-ui="glass"] .agent-bubble.more {
+  background: var(--ui-panel-2);
+  color: var(--ui-text-2);
+}
+
+/* ===========================================================================
+   C 卡通涂鸦
+   =========================================================================== */
+/* 涂鸦的墨线比玻璃粗一倍（2px），三行就比玻璃高出 6px —— 再压到猫耳尖了。
+   所以这一套整体再收一档：字号 12.5px、行高 1.15、间距 1.5px、顶边 0.3%。
+   墨线粗细保持 2px：那是涂鸦风格的底线，字小一点不要紧，线细了就不像手绘了。 */
+:root[data-skin-ui="doodle"] .agent-bubbles {
+  top: 0.3%;
+  gap: calc(1.5px * var(--scene-scale, 1));
+}
+:root[data-skin-ui="doodle"] .agent-bubble {
+  background: var(--ab-tone, var(--ui-panel-2));
+  border-color: var(--c-line);
+  border-width: calc(2px * var(--scene-scale, 1));
+  font-size: calc(12.5px * var(--scene-scale, 1));
+  line-height: 1.15;
+  /* 手绘感：四个角故意不一样圆 */
+  border-radius:
+    calc(10px * var(--scene-scale, 1)) calc(5px * var(--scene-scale, 1))
+    calc(10px * var(--scene-scale, 1)) calc(5px * var(--scene-scale, 1)) /
+    calc(5px * var(--scene-scale, 1)) calc(10px * var(--scene-scale, 1))
+    calc(5px * var(--scene-scale, 1)) calc(10px * var(--scene-scale, 1));
+  color: var(--ui-text);
+  font-family: var(--c-font-round);
+  box-shadow: calc(2px * var(--scene-scale, 1)) calc(2px * var(--scene-scale, 1)) 0 var(--c-line);
+}
+:root[data-skin-ui="doodle"] .agent-bubble[data-tone="working"]  { --ab-tone: var(--c-yellow); }
+:root[data-skin-ui="doodle"] .agent-bubble[data-tone="thinking"] { --ab-tone: var(--c-blue); }
+:root[data-skin-ui="doodle"] .agent-bubble[data-tone="waiting"]  { --ab-tone: var(--c-lilac); }
+:root[data-skin-ui="doodle"] .agent-bubble[data-tone="done"]     { --ab-tone: var(--c-mint); }
+:root[data-skin-ui="doodle"] .agent-bubble[data-tone="error"]    { --ab-tone: var(--c-pink); }
+
+/* 「还有 N 个」：一张虚线框的小纸条，不带错位阴影（它不是主角） */
+:root[data-skin-ui="doodle"] .agent-bubble.more {
+  background: var(--ui-panel-2);
+  font-size: calc(10.5px * var(--scene-scale, 1));
+  border-style: dashed;
+  border-width: calc(1.5px * var(--scene-scale, 1));
+  box-shadow: none;
+  color: var(--ui-text-2);
+}
+
+/* ---------------------------------------------------------------------------
+ * 漫画式思考气泡（.thought）
+ *
+ * 两套风格都是白底 + 描边（那是漫画的画法，不跟着玻璃/涂鸦变），
+ * 只有描边颜色跟着走：涂鸦用墨线，玻璃用深灰。
+ * ------------------------------------------------------------------------- */
+:root[data-skin-ui="doodle"] .thought { --thought-line: var(--c-line); }

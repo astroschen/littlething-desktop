@@ -1,0 +1,147 @@
+/* ---------------------------------------------------------------------------
+ * agent-bubble-core.css — AI 编程伴侣气泡栈的**结构层**
+ *
+ * 只管「在哪、多大、怎么排、怎么动」；颜色 / 描边 / 圆角 / 字体一律在
+ * agent-bubble-themes.css 里，按 [data-skin-ui] 门控 ——
+ * 跟设置页、右键菜单、皮肤编辑器一个规矩：结构层 + 主题层两层。
+ *
+ * ⚠️ 放在 assets/ 里是为了让 pet.html 和本地试用页**用同一份** ——
+ *    试用页不经过 Tauri 窗口，但气泡的画法必须跟正式版一模一样。
+ *
+ * ⚠️ 它是 DOM 元素、不跟 three.js 的相机走，所以得自己按 --scene-scale 放大
+ *    （跟音符、歌词一个路子）。
+ * ------------------------------------------------------------------------- */
+
+/* ⚠️ 尺寸是量着猫头定的：窗口 400×340 时猫耳尖大约在离顶 68px 处，
+ * 所以叠满三行（最坏情况：三个会话各一条）的底边必须压在 68px 以内 ——
+ * 再往下就盖住眼睛了。字号、间距、内边距都卡得很紧：
+ *   一行 = 13px × 1.25 + 上下各 1px 内边距 + 上下各 1px 边框 ≈ 20.25px
+ *   三行 + 两个 2px 间距 + 顶边 0.5%（340 高时约 1.7px）≈ 66.5px
+ * 涂鸦风格的边框粗一倍（2px），三行约 69.5px，只压到耳尖那一个像素。 */
+.agent-bubbles {
+  position: absolute;
+  left: 50%;
+  top: 0.5%;
+  transform: translateX(-50%);
+  display: none;                 /* 有气泡才显示（JS 加 .show） */
+  flex-direction: column;        /* 从上往下叠：最新的在最下面，离猫头最近 */
+  align-items: center;
+  gap: calc(2px * var(--scene-scale, 1));
+  max-width: 94%;
+  pointer-events: none;
+  z-index: 6;
+}
+.agent-bubbles.show { display: flex; }
+
+.agent-bubble {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: calc(1px * var(--scene-scale, 1)) calc(7px * var(--scene-scale, 1));
+  /* 边框的**宽度**算结构（它决定气泡多高）；颜色由主题层给。 */
+  border-style: solid;
+  border-width: calc(1px * var(--scene-scale, 1));
+  border-radius: calc(10px * var(--scene-scale, 1));
+  font-size: calc(13px * var(--scene-scale, 1));
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: hpBubbleBob 2.4s ease-in-out infinite;
+}
+
+/* 「还有 N 个」：比正文小一号，也不跟着上下飘 —— 它不是一条状态。 */
+.agent-bubble.more {
+  font-size: calc(11px * var(--scene-scale, 1));
+  font-weight: 600;
+  animation: none;
+}
+
+@keyframes hpBubbleBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(calc(-4px * var(--scene-scale, 1))); }
+}
+@media (prefers-reduced-motion: reduce) { .agent-bubble { animation: none; } }
+
+/* ---------------------------------------------------------------------------
+ * 漫画式思考气泡（thinking）
+ *
+ * 三个由小变大的圆 + 一朵大云，从脑袋右上方依次冒出来、停一会儿、再一起收掉，循环。
+ * 元素由 pet.js 创建并挂在 #stage 里（class="thought"），位置每帧跟着猫头的投影走。
+ *
+ * 白底深色描边 —— 漫画里「想事情」的样子；两套界面风格都长这样，
+ * 只有描边颜色跟着走（见 agent-bubble-themes.css）。
+ *
+ * 容器本身是 0×0 的锚点（宽高都是 0），尺寸全在子元素上 —— 锚点就是猫头的右上角。
+ * ------------------------------------------------------------------------- */
+.thought {
+  --thought-fill: #fff;
+  --thought-line: #2b2b33;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 5;   /* 状态气泡栈（z-index 6）盖在它上面 */
+}
+.thought[hidden] { display: none; }
+
+/* 三个圆：贴着脑袋侧面冒出第一个，然后越来越大往右上走。
+   ⚠️ 走的是「斜着往右」而不是「陡着往上」—— 脑袋正上方是状态气泡栈的地盘，
+   往上走的话小圆会被气泡盖住（真机里就是这么被吃掉的）。 */
+.thought > i {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--thought-fill);
+  border: calc(2px * var(--scene-scale, 1)) solid var(--thought-line);
+  opacity: 0;
+  animation: thoughtPop 2.8s ease-in-out infinite;
+}
+.thought > i:nth-child(1) {
+  width: calc(7px * var(--scene-scale, 1)); height: calc(7px * var(--scene-scale, 1));
+  left: calc(0px * var(--scene-scale, 1)); top: calc(-4px * var(--scene-scale, 1));
+  animation-delay: 0s;
+}
+.thought > i:nth-child(2) {
+  width: calc(11px * var(--scene-scale, 1)); height: calc(11px * var(--scene-scale, 1));
+  left: calc(20px * var(--scene-scale, 1)); top: calc(-13px * var(--scene-scale, 1));
+  animation-delay: .25s;
+}
+.thought > i:nth-child(3) {
+  width: calc(16px * var(--scene-scale, 1)); height: calc(16px * var(--scene-scale, 1));
+  left: calc(44px * var(--scene-scale, 1)); top: calc(-27px * var(--scene-scale, 1));
+  animation-delay: .5s;
+}
+
+/* 大云：SVG 里「深色大一圈 + 白色」两层圆叠出来的描边 */
+.thought > b {
+  position: absolute;
+  left: calc(70px * var(--scene-scale, 1));
+  top: calc(-58px * var(--scene-scale, 1));
+  width: calc(72px * var(--scene-scale, 1));
+  height: calc(46px * var(--scene-scale, 1));
+  opacity: 0;
+  /* 从靠近小圆的那一角（云左下）长出来 */
+  transform-origin: 20% 80%;
+  animation: thoughtPop 2.8s ease-in-out infinite;
+  animation-delay: .75s;
+}
+.thought-cloud { display: block; width: 100%; height: 100%; overflow: visible; }
+.thought-cloud .o { fill: var(--thought-line); }
+.thought-cloud .f { fill: var(--thought-fill); }
+
+/* 冒出来：先鼓过头再弹回原大小（漫画的「噗」）；收掉时缩回去 */
+@keyframes thoughtPop {
+  0%   { transform: scale(0);    opacity: 0; }
+  7%   { transform: scale(1.22); opacity: 1; }
+  13%  { transform: scale(1);    opacity: 1; }
+  80%  { transform: scale(1);    opacity: 1; }
+  92%  { transform: scale(0.7);  opacity: 0; }
+  100% { transform: scale(0);    opacity: 0; }
+}
+/* 用户关掉了动效：静态摆在那儿，不做动画 */
+@media (prefers-reduced-motion: reduce) {
+  .thought > i, .thought > b { animation: none; opacity: 1; }
+}

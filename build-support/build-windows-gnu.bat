@@ -5,6 +5,7 @@ REM
 REM  Produces: dist-tauri\LittleThing-<version>-x64.exe   (standalone, ~3.4 MB)
 REM
 REM  Requirements:
+REM    - Node.js 20+ (npm) - builds the TypeScript frontend into frontend\dist
 REM    - Rust stable, host = x86_64-pc-windows-gnu
 REM        rustup toolchain install stable-x86_64-pc-windows-gnu
 REM        rustup default stable-x86_64-pc-windows-gnu
@@ -73,11 +74,31 @@ if not defined VER (
 set OUT_EXE=%ROOT%\dist-tauri\LittleThing-%VER%-x64.exe
 echo Building LittleThing %VER% (windows-gnu, single file)
 
-REM --- 1. MSVC CRT compatibility shim ---------------------------------------
+REM --- 1. frontend -----------------------------------------------------------
+REM     The frontend is TypeScript + Vite now (frontend\src -> frontend\dist).
+REM     tauri-build embeds frontend\dist into the exe at COMPILE time, so it has
+REM     to exist before cargo runs - a missing directory is a compile error.
+REM     Always rebuilt (under 2 seconds) so a stale dist can never be shipped.
+echo [1/6] building frontend...
+where npm.cmd >nul 2>&1
+if errorlevel 1 (
+  echo   ! ERROR: npm.cmd not found on PATH.
+  echo           Install Node.js 20 or newer from https://nodejs.org/ and retry.
+  goto :err
+)
+pushd "%ROOT%"
+if not exist "node_modules\vite" (
+  echo       installing node dependencies...
+  call npm ci || goto :err
+)
+call npm run build || goto :err
+popd
+
+REM --- 2. MSVC CRT compatibility shim ---------------------------------------
 REM     built under %TEMP% because RUSTFLAGS cannot carry a path with spaces
 set SHIMDIR=%TEMP%\littlething-build-shim
 if not exist "%SHIMDIR%" mkdir "%SHIMDIR%"
-echo [1/5] building MSVC compatibility shim...
+echo [2/6] building MSVC compatibility shim...
 call "%MINGW_BIN%\gcc.exe" -c -O2 -o "%SHIMDIR%\shim_c.o" "%SUPPORT%shim.c" || goto :err
 call "%MINGW_BIN%\gcc.exe" -c    -o "%SHIMDIR%\shim_cxx.o" "%SUPPORT%shim_cxx.S" || goto :err
 call "%MINGW_BIN%\ar.exe" rcs "%SHIMDIR%\shim.a" "%SHIMDIR%\shim_c.o" "%SHIMDIR%\shim_cxx.o" || goto :err
@@ -105,7 +126,7 @@ REM     Step 3 looks for WebView2LoaderStatic.lib inside the cargo registry
 REM     source tree. A fresh CI runner has an empty registry, so that search
 REM     would fail before the build ever started. cargo fetch downloads AND
 REM     unpacks the crate sources, which is all the search needs.
-echo [2/5] fetching cargo dependencies...
+echo [3/6] fetching cargo dependencies...
 pushd "%SRC%"
 call cargo fetch --locked || goto :err
 popd
@@ -114,7 +135,7 @@ REM --- 3. make the WebView2 loader static -----------------------------------
 REM     webview2-com-sys copies <arch>\WebView2Loader.dll.lib into OUT_DIR and
 REM     the linker resolves -lWebView2Loader.dll against it.  Replacing that
 REM     import library with the static one makes the loader land inside the exe.
-echo [3/5] switching WebView2 loader to static linking...
+echo [4/6] switching WebView2 loader to static linking...
 set PATCHED=0
 for /f "delims=" %%F in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path '%CARGO_HOME%\registry\src' -Recurse -Filter 'WebView2LoaderStatic.lib' -ErrorAction SilentlyContinue | ForEach-Object { $d = Join-Path $_.DirectoryName 'WebView2Loader.dll.lib'; Copy-Item -Force $_.FullName $d; (Get-Item $d).LastWriteTime = Get-Date; $d }"') do (
   echo       %%F
@@ -132,7 +153,7 @@ REM     The cargo fingerprints of webview2-com-sys and of the app are dropped
 REM     so that (a) the loader build script re-copies the patched static
 REM     library and (b) the final link really runs.
 set RUSTFLAGS=-C linker=rust-lld -C link-arg=%SHIMSHORT%\shim.a
-echo [4/5] cargo build --release...
+echo [5/6] cargo build --release...
 pushd "%SRC%"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($p in 'webview2-com-sys','littlething-cat-desktop') { Get-ChildItem -Path (Join-Path 'target\release\build' $p) -Directory -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Recurse -Force (Join-Path $_.FullName 'fingerprint') -ErrorAction SilentlyContinue } }"
 REM --- 4b. tauri-build reads target\release\build\build (os error 3 if missing) ---
@@ -145,7 +166,7 @@ call cargo build --release --locked || goto :err
 popd
 
 REM --- 5. publish -----------------------------------------------------------
-echo [5/5] publishing...
+echo [6/6] publishing...
 if not exist "%ROOT%\dist-tauri" mkdir "%ROOT%\dist-tauri"
 copy /y "%SRC%\target\release\littlething-cat-desktop.exe" "%OUT_EXE%" >nul
 REM NOTE: a failed copy must be a hard error. When the target exe is locked

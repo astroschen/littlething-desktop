@@ -163,6 +163,32 @@
 - macOS 上装完会自己重新打开小叽；
   Windows 上装完由安装程序负责重新拉起。
 
+### 🤖 AI 编程伴侣
+
+用 Claude Code 写代码的时候，小叽会**在旁边看着你干活**：
+
+| 你在干嘛 | 猫的反应 |
+|---|---|
+| 干活中 | 爪子敲键盘、眼睛盯着键盘 |
+| 思考中 | 头顶冒一个小气泡、尾巴慢摇 |
+| 等你确认 | 抬起头看你（等你点头） |
+| 出错了 | 炸毛、抖一下 |
+| 干完了 | 摇尾巴、开心 |
+
+做法是在 Claude Code 的 `~/.claude/settings.json` 里**追加**一条 hook 命令
+（`小叽 --agent-hook`），让 Claude Code 每次开工/收工时通知小叽一声。
+
+- **只报状态，不报内容** —— 对话内容、代码、`transcript` 一个字都不读、不存、不转发。
+  小叽只知道「在干活 / 在想 / 在等你 / 出错了」，不知道你在写什么。
+- **不会覆盖你已有的 hook** —— 只往里追加，卸载时也只删自己那一条，
+  别人配的 hook 一根汗毛都不动。
+- **装一次就行** —— 设置页 →「🤖 AI 编程伴侣」→「安装 hook」。
+  装完**重启一下 Claude Code**（或新开一个会话）才会生效。
+- **hook 绝不添乱** —— 任何一步失败都悄悄退出，不弹窗、不报错、不阻塞 Claude Code。
+  小叽没开着的时候，hook 就是白跑一趟。
+- 暂时只认 **Claude Code**（别的客户端以后再说），也**还没有 MCP server**
+  （hook 已经够用了）。
+
 ## 快速开始
 
 ### 环境要求
@@ -242,11 +268,18 @@ npm install -g @tauri-apps/cli@^2    # 只需要装一次
 ```
 
 ```bash
+npm ci                # 装前端依赖（three / vite / typescript）
+npm run typecheck     # 前端类型检查
+npm run build         # 前端构建：frontend/src → frontend/dist（压缩；Rust 编译期把它嵌进 exe）
 npm run build:win     # Windows：NSIS 安装包（没有 Visual Studio 时自动退成单文件 exe）
 npm run build:mac     # macOS：dmg
 npm run build:linux   # Linux：deb
 npm test              # Rust 单元测试（配置护栏）
+npm run smoke -- --bin <编好的可执行文件>   # 冒烟测试：真跑十几秒，确认第一帧画出来了
 ```
+
+> ⚠️ `frontend/dist` 是 Rust **编译期**要嵌的东西 —— 任何 `cargo build / check / test`
+> 之前都得先 `npm run build`（`build-windows-gnu.bat`、`test.mjs` 和 CI 都会自己先做这一步）。
 
 产物落在 `src-tauri/target/release/bundle/`。
 
@@ -307,20 +340,24 @@ macOS 这边有个 `src-tauri/Entitlements.plist`：Tauri 默认开着 hardened 
 
 ```
 littlething-desktop/
-├── frontend/             # ⭐ 前端源码的唯一一份（Tauri 加载）
-│   ├── pet.html / pet.js # 桌宠窗口：透明背景、穿透、拖动、右键菜单
-│   ├── settings.html/js  # 设置窗口
+├── frontend/             # ⭐ 前端源码的唯一一份（TypeScript + Vite）
+│   ├── pet.html          # 桌宠窗口：透明背景、穿透、拖动、右键菜单
+│   ├── settings.html     # 设置窗口
 │   ├── skin-editor.html  # 皮肤编辑器窗口
-│   ├── editor.js         # 皮肤编辑器的桌面宿主（接存储层）
-│   ├── menu.html/js      # 自绘右键菜单窗口（托盘和小猫共用）
-│   ├── index.html/app.js # 演示窗口（网页版的桌面实现）
+│   ├── menu.html         # 自绘右键菜单窗口（托盘和小猫共用）
+│   ├── index.html        # 演示窗口
+│   ├── vite.config.ts / tsconfig.json
+│   │
+│   ├── src/              # ⭐ 源码全在这（五个窗口各一个入口）
+│   │   ├── cat.ts / skins.ts / skin-store.ts / skin-editor.ts  # 渲染与皮肤（与网页版同源）
+│   │   ├── agent-bubble.ts   # AI 编程伴侣的气泡
+│   │   ├── pet.ts / settings.ts / editor.ts / menu.ts / app.ts # 五个窗口各自的接线
+│   │   ├── bridge.d.ts       # 主进程注入的 window.petAPI / settingsAPI… 的类型
+│   │   └── web/              # 网页版共享包的入口（npm run build:web）
+│   │
+│   ├── dist/             # 构建产物（压缩，不进仓库；Rust 在编译期把它嵌进 exe）
 │   │
 │   └── assets/
-│       ├── cat.js             # 3D 小猫本体（程序化生成，含皮肤编辑器内核）
-│       ├── skins.js           # 内建皮肤、调色板、花纹绘制
-│       ├── skin-editor.js     # 编辑器面板（与网页版共享）
-│       ├── skin-store.js      # 皮肤存储层（格式与网页版完全一致）
-│       ├── three.min.js       # three.js
 │       ├── icons/             # 应用 / 托盘图标
 │       │
 │       ├── ui-theme-vars.css  # ⭐ 共享主题变量层（两套风格 + 跨风格语义别名）
@@ -350,10 +387,13 @@ littlething-desktop/
 
 ### 架构上的几个要点
 
-**1. 两端共享一套核心，宿主各管各的。**
-`frontend/assets/cat.js`、`frontend/assets/skin-editor.js`、`frontend/assets/skins.js`、`frontend/assets/skin-store.js`
-与网页版**逐字节相同**。差异只在宿主层：
-网页版 `app.js` 用 localStorage，桌面版 `editor.js` 用磁盘文件。
+**1. 前端是 TypeScript + Vite，产物压缩；网页版靠共享包同步。**
+源码在 `frontend/src/`：`npm run typecheck` 做类型检查，`npm run build` 产出压缩的 `frontend/dist/`
+（不进仓库，Rust 在编译期把它嵌进 exe）。
+渲染与皮肤那四个模块（`cat.ts` / `skins.ts` / `skin-store.ts` / `skin-editor.ts`）与网页版**同源**：
+网页版仓库里那四个 `frontend/assets/*.js` 是 `npm run build:web -- <网页版目录>` 生成的经典脚本
+（未压缩，头部带「自动生成」横幅，别手改）。
+差异只在宿主层：网页版用 localStorage，桌面版用磁盘文件。
 存储层把读写函数当参数接收，所以格式和簿记只有一处实现。
 
 **2. 每处界面都是「结构层 + 主题层」两层。**

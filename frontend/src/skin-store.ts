@@ -36,8 +36,20 @@
 // host decide how to persist them.
 // ---------------------------------------------------------------------------
 
-window.createSkinStore = function (options = {}) {
-  const skins = window.createSkins();
+import { createSkins } from './skins';
+
+/** 宿主怎么存皮肤：桌面版是磁盘文件，网页版是 localStorage。 */
+export interface SkinStoreOptions {
+  /** localStorage 的键名（只有 createLocalSkinStore 用）。 */
+  key?: string;
+  /** 读出原始 JSON 文本（没有 / 读不了就返回 null）。 */
+  read?: () => string | null;
+  /** 把整份 JSON 文本写回去；返回 false 表示宿主没存成。 */
+  write?: (text: string) => boolean | void;
+}
+
+export function createSkinStore(options: SkinStoreOptions = {}) {
+  const skins = createSkins();
   const KEY = options.key || 'littlething.skins';
   const VERSION = 1;
 
@@ -250,8 +262,8 @@ window.createSkinStore = function (options = {}) {
 // ---------------------------------------------------------------------------
 // A localStorage-backed store, for the web version.
 // ---------------------------------------------------------------------------
-window.createLocalSkinStore = function (key) {
-  return window.createSkinStore({
+export function createLocalSkinStore(key: string) {
+  return createSkinStore({
     key: key || 'littlething.skins',
     read: () => {
       try { return localStorage.getItem(key || 'littlething.skins'); } catch (_) { return null; }

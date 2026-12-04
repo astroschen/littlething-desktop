@@ -788,38 +788,46 @@ pub fn open_permission_settings(want_keyboard: bool, want_secret: bool) {
     }
 }
 
+/// 把「光标动了」推给桌宠窗口。
+///
+/// ⚠️ 这条函数会被**全局输入钩子的回调**调到（Windows 的 `WH_MOUSE_LL`、macOS 的 CGEventTap），
+///    而回调里**绝对不能同步问窗口**（`outer_position()` / `scale_factor()` 都是
+///    「往事件循环 post 一条消息，再等回包」）：
+///
+///    拖一个带原生标题栏的窗口（设置页 / 演示页 / 皮肤编辑器）时，主线程正卡在
+///    系统自己的模态移动循环里，不排干用户消息 → 钩子线程就一直等回包 →
+///    低层钩子不返回 → **系统的鼠标输入整体停住**，直到 `LowLevelHooksTimeout`
+///    （默认 300ms）把钩子静默摘掉才恢复 —— 表现就是「拖窗口卡 1~2 秒然后又正常」。
+///    别的软件拖窗口时我们的主线程是空闲的，取数立刻返回，所以只有自己的窗口会卡。
+///
+///    更糟的是钩子被摘掉之后那条线程还活着，`is_running()` 仍然是 true，
+///    250ms 那条循环不会重装 —— 鼠标跟随就此失效到重启。
+///
+///    所以这里一律读主进程**缓存好**的几何（`crate::cached_pet_geometry`）：
+///    60Hz 那条光标线程每 ~240ms 查一次，窗口的 Moved / Resized / ScaleFactorChanged
+///    事件再即时补一次。读缓存只是一把短锁，永不阻塞。
 pub fn emit_mouse_move(app: &AppHandle, x: f64, y: f64) {
-    if let Some(win) = app.get_webview_window("pet") {
-        let mut local_x = x;
-        let mut local_y = y;
-        if let (Ok(pos), Ok(scale)) = (win.outer_position(), win.scale_factor()) {
-            #[cfg(target_os = "macos")]
-            let (wx, wy) = (pos.x as f64 / scale, pos.y as f64 / scale);
-            #[cfg(not(target_os = "macos"))]
-            let (wx, wy) = (pos.x as f64 / scale, pos.y as f64 / scale);
-            #[cfg(target_os = "macos")]
-            {
-                local_x = x - wx;
-                local_y = y - wy;
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                local_x = (x / scale) - wx;
-                local_y = (y / scale) - wy;
-            }
-        }
-        let _ = app.emit(
-            "pet:global-mouse",
-            MousePayload {
-                kind: "mousemove",
-                button: None,
-                x: Some(x),
-                y: Some(y),
-                local_x: Some(local_x),
-                local_y: Some(local_y),
-            },
-        );
-    }
+    // 缓存是 None = 还没有桌宠窗口（或者刚起来还没查到）——
+    // 跟以前「窗口不存在就不发」一个意思。
+    let Some((px, py, _, _, scale)) = crate::cached_pet_geometry(app) else {
+        return;
+    };
+    let (wx, wy) = (px as f64 / scale, py as f64 / scale);
+    #[cfg(target_os = "macos")]
+    let (local_x, local_y) = (x - wx, y - wy);
+    #[cfg(not(target_os = "macos"))]
+    let (local_x, local_y) = ((x / scale) - wx, (y / scale) - wy);
+    let _ = app.emit(
+        "pet:global-mouse",
+        MousePayload {
+            kind: "mousemove",
+            button: None,
+            x: Some(x),
+            y: Some(y),
+            local_x: Some(local_x),
+            local_y: Some(local_y),
+        },
+    );
 }
 
 // ============================ macOS ============================

@@ -1,9 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-skin-ui="glass">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>小叽 · 桌宠</title>
+<script>
+  // 界面风格（glass 液态玻璃 / doodle 涂鸦）—— 必须在样式表之前定下来，
+  // 否则第一帧会先按默认风格画一遍再跳成涂鸦。
+  //
+  // URL 上的 ?theme= 是主进程建窗口时写的（main.rs 的 create_pet_window）；
+  // 设置页改了风格会推 `ui:theme-changed` 事件过来，pet.js 再改一次这个属性。
+  (function () {
+    try {
+      var q = new URLSearchParams(location.search).get('theme');
+      document.documentElement.setAttribute('data-skin-ui', q === 'doodle' ? 'doodle' : 'glass');
+    } catch (e) { /* 留着 <html> 上的默认 glass */ }
+  })();
+</script>
 <style>
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
   #stage { position: relative; width: 100%; height: 100%; touch-action: none; }
@@ -72,14 +85,16 @@
     78% { opacity: 1; transform: translate(calc(-50% + var(--dx, 14px)), calc(-48px * var(--scene-scale, 1))) scale(1) rotate(var(--r2, -4deg)); }
     100% { opacity: 0; transform: translate(calc(-50% + var(--dx, 20px)), calc(-66px * var(--scene-scale, 1))) scale(0.88) rotate(var(--r2, -4deg)); }
   }
+  /* AI 编程伴侣的气泡样式在 assets/agent-bubble-{core,themes}.css（本地试用页也用那两份）。 */
   @media (prefers-reduced-motion: reduce) { .note-float { animation: none; opacity: 0; } }
 </style>
+<!-- 气泡的两层样式：变量 → 结构 → 主题（跟设置页一个顺序）。 -->
+<link rel="stylesheet" href="./assets/ui-theme-vars.css">
+<link rel="stylesheet" href="./assets/agent-bubble-core.css">
+<link rel="stylesheet" href="./assets/agent-bubble-themes.css">
 </head>
 <body>
-  <div id="stage"></div>
-  <script src="./assets/three.min.js"></script>
-<script src="./assets/skins.js"></script>
-  <script src="./assets/cat.js"></script>
-  <script src="./pet.js"></script>
+  <div id="stage"><div class="agent-bubbles" id="agentBubbles"></div></div>
+  <script type="module" src="./src/pet.ts"></script>
 </body>
 </html>

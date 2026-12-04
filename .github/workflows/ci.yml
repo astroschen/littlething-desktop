@@ -2,7 +2,10 @@ name: CI
 
 # 每次 push / PR 都跑一遍基本检查。
 #
-# 只做两件事：
+# 三件事：
+#   0. 前端（TypeScript + Vite）—— 类型检查 + 构建出 frontend/dist
+#      （Rust 那边在**编译期**把 frontend/dist 嵌进 exe，目录不存在直接编不过，
+#        所以这一步必须排在 cargo 前面）
 #   1. cargo test —— 配置护栏（src-tauri/src/sanitize.rs）和
 #      键名表 / Linux 全局键鼠（src-tauri/src/input_linux.rs）的单元测试
 #   2. cargo check —— 三个平台能不能编过
@@ -36,6 +39,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build the frontend
+        # frontend/dist 是 Rust 那边**编译期**要嵌进 exe 的东西（目录不存在直接编不过），
+        # 所以先把它构建出来；顺带跑一遍类型检查。
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -84,6 +101,18 @@ jobs:
             os: macos-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build the frontend
+        # 同上：cargo check 也要嵌 frontend/dist。
+        run: |
+          npm ci
+          npm run build
 
       - name: Set up the MSVC environment
         if: runner.os == 'Windows'

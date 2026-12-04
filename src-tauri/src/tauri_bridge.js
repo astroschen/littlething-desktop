@@ -7,7 +7,9 @@
     menuItems: [],
     openPayload: null,
     windowLabel: '',
-    appVersion: ''
+    appVersion: '',
+    // AI 编程伴侣（Claude Code）的状态快照。
+    agentStatus: null
   };
 
   function invoke(cmd, args) {
@@ -128,6 +130,14 @@
     onGlobalKey: cb => listen('pet:global-key', cb),
     onGlobalMouse: cb => listen('pet:global-mouse', cb),
     onSecretState: cb => listen('pet:secret-state', cb),
+    // 光标在桌宠窗口里的位置（窗口正穿透时主进程每 ~33ms 推一次）——
+    // 渲染进程靠它判断「光标下面有没有东西」，再把结果报回去。
+    onCursor: cb => listen('pet:cursor', cb),
+    // 「光标下面有东西」→ 窗口别穿透；没有 → 150ms 后恢复穿透。
+    setHit: on => invoke('pet_hit', { hit: !!on }),
+    // AI 编程伴侣：Claude Code 的 hook 报上来的状态
+    // （干活 / 思考 / 等你确认 / 出错 / 干完了）。
+    onAgentState: cb => listen('agent:state', cb),
     getHeadphoneState: () => cache.headphoneState || null,
     onHeadphoneState: cb => listen('pet:headphone-state', cb),
     openSettings: () => invoke('pet_open_settings'),
@@ -139,6 +149,8 @@
     setDragging: on => invoke('pet_dragging', { on: !!on }),
     quit: () => invoke('pet_quit'),
     debug: message => invoke('pet_renderer_log', { message: String(message || '') }),
+    // 启动自检（C2 冒烟测试）：kind = 'ready' | 'error'，不受 debug 开关影响。
+    smoke: (kind, detail) => invoke('pet_smoke', { kind: String(kind || ''), detail: String(detail || '') }),
   };
 
   window.settingsAPI = {
@@ -174,6 +186,16 @@
     openSkinEditor: baseId => invoke('skin_open_editor', { baseId: baseId || '' }),
     openDemo: () => invoke('pet_open_demo'),
     onSkinsChanged: cb => listen('settings:skins-changed', () => cb()),
+    // ---- AI 编程伴侣（Claude Code）----
+    //
+    // ⚠ 装 hook 是**用户的决定** —— 绝不自动装。
+    //   agent_status 报告：装没装、装在哪个文件、当前状态、正在跑几个会话；
+    //   reason 是机器可读代号（翻译在 settings.js 的 ERROR_TEXT 里）。
+    // ⚠ 这三个是「返回值本身就是答案」的调用，所以用 invokeForResult ——
+    //   失败要把错误抛给设置页显示，不吞掉。
+    agentStatus: () => invokeForResult('agent_status'),
+    agentInstallHook: () => invokeForResult('agent_install_hook'),
+    agentUninstallHook: () => invokeForResult('agent_uninstall_hook'),
     // ---- 自动更新 ----
     //
     // ⚠️ 检查更新**只在用户点了按钮之后**才发生 ——

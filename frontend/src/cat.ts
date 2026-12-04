@@ -4,15 +4,234 @@
 //   那个生成器和它的源文件早就没了 —— 现在它是**手工维护的源码**，直接改就行。
 //   头部那句 "Do not edit" 是历史遗留，已经改掉了，别再被它误导。
 //
-// 这份文件在仓库里是**唯一一份**（frontend/assets/cat.js）：
-// 桌面版（Tauri / Electron）和网页版都用它。
+// 这份文件在仓库里是**唯一一份**（frontend/src/cat.ts）：
+// 桌面版直接 import 它；网页版用的是 `npm run build:web` 生成的经典脚本
+// （littlething 仓库的 frontend/assets/cat.js，头部有「自动生成」横幅，别手改）。
 // ⚠️ 要改渲染，直接改这一份，别再去找什么「权威副本」——
 //   以前那套 E 树 / sync-from-tauri.js 的说法早就作废了。
-window.createCat = function (host, options = {}) {
+import * as THREE from 'three';
+import { ParametricGeometry } from 'three/examples/jsm/geometries/ParametricGeometry.js';
+import { createSkins } from './skins';
+
+// ---------- 颜色管理 / 光照单位 ----------
+//
+// 小叽的配色是按 three r128 调出来的：没有色彩管理、线性输出、旧的灯光单位。
+// r152+ 默认开了色彩管理（十六进制颜色先转成线性、输出再转回 sRGB），
+// r155+ 默认改用物理光照单位 —— 两样都会让明暗关系变样。
+// 用户明确说过「喜欢现在这只猫」，所以这里把两样都关掉，让 r162 画出来跟 r128 一样。
+//
+// canvas 贴图同理：不标 sRGB（标了会被硬件解码、整体变暗）。
+// （灯光单位其实不用关：这只猫全是 MeshBasicMaterial、没有任何光源 ——
+//   createCat 里 renderer 那几行才是真正决定观感的。）
+THREE.ColorManagement.enabled = false;
+
+/** createCat 的可选项。 */
+export interface CatOptions {
+  /** 开场穿哪一身（skins 里的 id）。 */
+  coat?: string;
+  /** 不做发呆 / 伸懒腰这类自娱自乐的动作（编辑器预览用）。 */
+  noIdle?: boolean;
+  /** 摸头不触发（预览里点鼠标是要调参数，不是摸猫）。 */
+  noPet?: boolean;
+  /** 多久没动静就犯困（分钟）。 */
+  sleepMinutes?: number;
+  /** 眼睛不眨。 */
+  stillEyes?: boolean;
+  /** 第一帧真的画出来之后调用一次（启动自检 / 冒烟测试用）。 */
+  onFirstFrame?: () => void;
+}
+
+export function createCat(host: HTMLElement, options: CatOptions = {}) {
+// ---------------------------------------------------------------------------
+// 类型
+//
+// 这份文件原本是 JS，里面有一批对象是「先声明一个字面量、之后在别处动态补字段」
+// （材质表 M、键帽表 keys、前爪 paws、状态 S、编辑器会话 editor…）。
+// 严格模式下 TS 要求字面量必须完整、并且知道每个字段的类型，所以在这里把形状写出来。
+// ---------------------------------------------------------------------------
+
+/** 屏幕左 / 右（猫的右爪在屏幕左边）。 */
+type Side = 'L' | 'R';
+
+/** 一颗键帽。 */
+interface KeyCap {
+  code: string;
+  label: string;
+  mesh: THREE.Mesh;
+  base: THREE.Color;
+  /** 相对键盘中心的 x 偏移（换左右手布局时用它重算位置）。 */
+  ox: number;
+  x: number;
+  z: number;
+  down: boolean;
+  glow: number;
+}
+
+/** mkTex() 的返回值：一张实时贴图 + 它的 512 源画布。 */
+interface SlotTexture {
+  g: CanvasRenderingContext2D;
+  t: THREE.CanvasTexture;
+  src: CanvasRenderingContext2D;
+  srcCanvas: HTMLCanvasElement;
+}
+
+/** 皮肤编辑器里的一层画布（base / pattern / stroke 都是它，live 是合成结果）。 */
+interface SlotCanvas {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  t: THREE.CanvasTexture;
+}
+
+/** 编辑器会话里一个部位（body / head / 四条腿 / tail）的三层。 */
+interface EditorSlot {
+  live: SlotCanvas;
+  baseColor: string;
+  pattern: SlotCanvas;
+  stroke: SlotCanvas;
+  /** 合并三层时用的临时画布（第一次用到才建）。 */
+  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
+  /** 撤销历史：每一步的 stroke 画布快照。 */
+  history?: HTMLCanvasElement[];
+}
+
+/** 一只前爪（腿）。 */
+interface Paw {
+  side: Side;
+  rim: THREE.Mesh;
+  core: THREE.Mesh;
+  legMat: THREE.MeshBasicMaterial;
+  foot: THREE.Group;
+  root: THREE.Mesh;
+  pos: THREE.Vector3;
+  to: THREE.Vector3;
+  from: THREE.Vector3;
+  tapAt: number;
+  landed: boolean;
+  landedAt: number;
+  /** 抬起来之后要敲的那颗键（落下去的那一刻才真的敲）。 */
+  pending: KeyCap | null;
+  held: number;
+  mode: string;
+}
+
+/** 飘在键帽上方的按键标签。 */
+interface Chip {
+  el: HTMLElement;
+  k: KeyCap;
+  code: string;
+  born: number;
+  /** 0 = 还活着；非 0 = 开始淡出的时刻。 */
+  gone: number;
+}
+
+/** 保密模式的状态。 */
+interface SecretState {
+  /** 密码框相对小猫的方向（-1 在左、+1 在右）。 */
+  dir: number;
+  lastInput: number;
+  nextPeek: number;
+  peekUntil: number;
+  peeked: boolean;
+  jumpAt: number;
+}
+
+/** 猫的全部运行时状态（原来那个大对象 S）。 */
+interface CatState {
+  last: number;
+  lastKey: number;
+  lastMouse: number;
+  lastInput: number;
+  sleepAt: number;
+  /** 当前按着的键 → 是哪只爪子敲的。 */
+  down: Map<string, Side>;
+  thump: number;
+  thumpSide: number;
+  jolt: number;
+  rate: number;
+  tailDown: number;
+  tailWag: number;
+  /** 怒意强度 0..1。 */
+  angry: number;
+  turn: number;
+  nod: number;
+  tilt: number;
+  lid: number;
+  blinkAt: number;
+  blinkUntil: number;
+  happyUntil: number;
+  bounceAt: number;
+  act: string | null;
+  actUntil: number;
+  nextAct: number;
+  gazeX: number;
+  gazeY: number;
+  pointer: { x: number; y: number } | null;
+  phase: number;
+  lastSide: Side;
+  alt: Side;
+  spin: number;
+  spinning: boolean;
+  spinDir: number;
+  mouseDown: boolean;
+  wigX: number;
+  wigZ: number;
+  lidDir: number;
+  mouseLean: number;
+  sx: number;
+  fwd: number;
+  fwdGoal: number;
+  demoMouse: number;
+  chips: Chip[];
+  dragging: boolean;
+  cursorActiveAt: number;
+  lastMouseX: number | null;
+  lastMouseY: number | null;
+  jitterOn: boolean;
+  jitterAmount: number;
+  jitterPhase: number;
+  lastJitterAt: number;
+  lastMoveAt: number;
+  moveSpeed: number;
+  lastMoveStamp: number;
+  pushX: number;
+  pushZ: number;
+  secret: SecretState | null;
+  /** AI 编程伴侣的状态：idle / working / thinking / waiting / error / done。 */
+  agent: string;
+  agentNextTap: number;
+  agentTapAt: number;
+  agentRuffle: number;
+  agentHappy: boolean;
+  agentKeys: Set<string>;
+  agentHoldAt: number;
+  agentYield: boolean;
+  agentDefer: string | null;
+  userAt: number;
+  agentActivity: string;
+  agentEnterIn: number;
+  // —— 下面这些原本不在字面量里，是渲染循环 / 事件里才第一次赋值的 ——
+// 见 S 后面那段 Object.assign。
+  wokeAt: number;
+  shake: number;
+  lastSecret: string | null;
+  lastTurnT: number;
+  wantStretch: boolean;
+  pounced: boolean;
+  loaf: number;
+  low: number;
+  pet: boolean;
+  petSide: number;
+}
+/** 拿 2D 上下文。TS 认为 getContext('2d') 可能返回 null（浏览器里其实不会），统一在这里兜住。 */
+function ctx2d(cv: HTMLCanvasElement): CanvasRenderingContext2D {
+  const g = cv.getContext('2d');
+  if (!g) throw new Error('小叽：拿不到 2D 画布上下文');
+  return g;
+}
 const stageEl = host, hintEl = document.createElement('div');
 // The look-development page had on-page controls; here they are detached stand-ins so the shared drawing code stays identical.
-const stubs = {}, $ = id => stubs[id] || (stubs[id] = document.createElement(id.startsWith('btn') ? 'button' : 'div'));
-const offs = [], on = (type, fn, opt) => { window.addEventListener(type, fn, opt); offs.push(() => window.removeEventListener(type, fn, opt)); };
+const stubs: Record<string, HTMLElement> = {}, $ = (id: string): any => stubs[id] || (stubs[id] = document.createElement(id.startsWith('btn') ? 'button' : 'div'));
+const offs: Array<() => void> = [], on = (type: string, fn: any, opt?: any) => { window.addEventListener(type, fn, opt); offs.push(() => window.removeEventListener(type, fn, opt)); };
 let dead = false, raf = 0, followKeys = false, lastStrikeAt = -1e9;
 // 空闲降频用的兜底定时器。必须提前声明：wake() 在文件前部就会读写它，
 // 声明晚了会撞上暂时性死区（TDZ），让整个脚本当场崩掉。
@@ -21,9 +240,13 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), mix = (a, b, t) => a + (b - a) * t, rnd = (a, b) => a + Math.random() * (b - a);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
-let renderer;
+let renderer: THREE.WebGLRenderer;
 try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
 catch (e) { return null; }
+// 见文件头的「颜色管理 / 光照单位」：输出当线性，保持 r128 的观感。
+// （光照单位那条不用管 —— 整只猫只有 MeshBasicMaterial，一个光源都没有，
+//   legacy 与否零差别；r162 里设 useLegacyLights 只会多一条弃用警告。）
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
 stageEl.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -49,14 +272,14 @@ const back = color => new THREE.MeshBasicMaterial({ color, side: THREE.BackSide 
 
 /* ---------- materials that a coat preset recolours ---------- */
 const onFace = (color, k) => new THREE.MeshBasicMaterial({ color, polygonOffset: true, polygonOffsetFactor: -4 * k, polygonOffsetUnits: -4 * k });
-const M = { lid: onFace('#101010', 3), blush: flat('#f08f9c'), shut: onFace('#8b8f86', 1), fur: flat('#101010'), patch: flat('#101010'), line: back('#8b8f86'), eye: onFace('#b9d36b', 1), pupil: onFace('#0b0b0b', 2), whisker: flat('#f4f4ee'), whiskerOut: flat('#101010'), stripe: onFace('#101010', 1), inner: flat('#101010') };
+const M: Record<string, THREE.MeshBasicMaterial> = { lid: onFace('#101010', 3), blush: flat('#f08f9c'), shut: onFace('#8b8f86', 1), fur: flat('#101010'), patch: flat('#101010'), line: back('#8b8f86'), eye: onFace('#b9d36b', 1), pupil: onFace('#0b0b0b', 2), whisker: flat('#f4f4ee'), whiskerOut: flat('#101010'), stripe: onFace('#101010', 1), inner: flat('#101010') };
 
 /* ---------- desk, keyboard, mouse ---------- */
 const deskMat = flat('#e9ebb6'), deskEdge = flat('#1c1d1a');
 const desk = new THREE.Mesh(new THREE.BoxGeometry(40, 0.4, 7), deskMat); desk.position.set(0, -0.2, 1.2); scene.add(desk); desk.visible = false;
 const horizon = new THREE.Mesh(new THREE.BoxGeometry(40, 0.05, 0.05), deskEdge); horizon.position.set(0, 0.0, -2.3); scene.add(horizon); horizon.visible = false;
 
-const ROWS = [
+const ROWS: [string, number, string][][] = [
   [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫']],
   [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\']],
   [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎']],
@@ -70,7 +293,7 @@ const roundedSlab = (w, d, r, hgt) => { const sh = new THREE.Shape(), x = w / 2,
   const g = new THREE.ExtrudeGeometry(sh, { depth: hgt, bevelEnabled: false, curveSegments: 6 }); g.rotateX(-Math.PI / 2); return g; };
 const boardBase = new THREE.Mesh(roundedSlab(15 * KB.unit + 0.2, 5 * KB.unit + 0.2, 0.11, 0.1), flat('#22231f')); boardBase.position.set(DESK_DX, 0, KB.z0 + 2.5 * KB.unit); board.add(boardBase);
 const KEYCAP = { plain: new THREE.Color('#fbfbf3'), mod: new THREE.Color('#e3dfce'), accent: new THREE.Color('#f2b25c') };
-const keys = new Map(), mouseColor = new THREE.Color('#fbfbf3'), hitColor = new THREE.Color('#b9d36b');
+const keys = new Map<string, KeyCap>(), mouseColor = new THREE.Color('#fbfbf3'), hitColor = new THREE.Color('#b9d36b');
 ROWS.forEach((row, r) => { let x = 0; row.forEach(([code, w, label]) => {
   // The keyboard faces the cat: the cat's left hand is on screen right, the number row is nearest the viewer.
   const wx = DESK_DX + (7.5 - (x + w / 2)) * KB.unit, wz = KB.z0 + (4 - r + 0.5) * KB.unit;
@@ -252,7 +475,7 @@ let NECK_W = 1, SHOULDER_W = 1, builtNeck = -1;
 const bodyMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0x101010, side: THREE.DoubleSide })); torso.add(bodyMesh); M.body = bodyMesh.material;
 function buildBody() {
   if (builtNeck === NECK_W + SHOULDER_W * 100) return; builtNeck = NECK_W + SHOULDER_W * 100; bodyMesh.geometry.dispose();
-  bodyMesh.geometry = new THREE.ParametricGeometry((u, v, out) => { const y = v * BODY_H, a = u * Math.PI * 2, close = Math.sqrt(1 - (1 - Math.min(1, y / 0.12)) ** 2), f = (1 + (NECK_W - 1) * smooth(1.15, 1.95, y)) * (1 + (SHOULDER_W - 1) * smooth(0.55, 1.4, y) * (1 - smooth(1.6, 2.25, y))) * (1 + 0.34 * smooth(1.72, 2.2, y)), g = 1 + (f / (1 + 0.34 * smooth(1.72, 2.2, y)) - 1) * 0.3; const top = 1 - 0.8 * smooth(2.17, 2.46, y);   /* the hidden top of the neck narrows to a point so it can never poke out of the head */ out.set(Math.cos(a) * halfW(y) * f * close * top, y, midZ(y) + 0.1 * (1 - top) + Math.sin(a) * halfD(y) * g * close * top); }, 56, 44);
+  bodyMesh.geometry = new ParametricGeometry((u, v, out) => { const y = v * BODY_H, a = u * Math.PI * 2, close = Math.sqrt(1 - (1 - Math.min(1, y / 0.12)) ** 2), f = (1 + (NECK_W - 1) * smooth(1.15, 1.95, y)) * (1 + (SHOULDER_W - 1) * smooth(0.55, 1.4, y) * (1 - smooth(1.6, 2.25, y))) * (1 + 0.34 * smooth(1.72, 2.2, y)), g = 1 + (f / (1 + 0.34 * smooth(1.72, 2.2, y)) - 1) * 0.3; const top = 1 - 0.8 * smooth(2.17, 2.46, y);   /* the hidden top of the neck narrows to a point so it can never poke out of the head */ out.set(Math.cos(a) * halfW(y) * f * close * top, y, midZ(y) + 0.1 * (1 - top) + Math.sin(a) * halfD(y) * g * close * top); }, 56, 44);
   // 躯干的 UV 水平方向必须和**头部球体**保持一致，否则皮肤编辑器里
   // 「画布左边 = 猫的左边」这个直觉只在头部成立、在身体上却是反的
   // （在身体左边画一笔，预览里却跑到猫的右边去）。
@@ -303,7 +526,8 @@ let TEX = 256;
 const mkTex = () => {
   const c = document.createElement('canvas'); c.width = c.height = TEX;
   const src = document.createElement('canvas'); src.width = src.height = TEX_MAX;
-  return { g: c.getContext('2d'), t: new THREE.CanvasTexture(c), src: src.getContext('2d'), srcCanvas: src };
+  const g = ctx2d(c), srcCtx = ctx2d(src);
+  return { g, t: new THREE.CanvasTexture(c), src: srcCtx, srcCanvas: src };
 };
 // Scale a source canvas down (or up) onto a target context.
 const blitCanvas = (srcCtx, dstCtx, size) => {
@@ -325,7 +549,7 @@ for (const k of ['eye', 'pupil', 'stripe', 'inner']) M[k].side = THREE.DoubleSid
 const earR = spline([[0, 0.3], [0.12, 0.285], [0.32, 0.22], [0.48, 0.13], [0.56, 0.062], [0.588, 0]]), EAR_H = 0.588, EAR_T = 0.5;
 const earGeo = new THREE.LatheGeometry(Array.from({ length: 29 }, (_, i) => new THREE.Vector2(Math.max(0, earR(i / 28 * EAR_H)), i / 28 * EAR_H)), 32);
 // The inner marking is a strip of the ear's own front surface, lifted a hair so it never floats.
-const earInnerGeo = new THREE.ParametricGeometry((u, v, out) => { const y = mix(0.1, 0.47, v), r = earR(y), a = (u - 0.5) * 2 * 0.72 * Math.sqrt(Math.max(0, 1 - v ** 5)) * (0.72 + 0.28 * Math.min(1, v * 6)); out.set(r * Math.sin(a), y, r * Math.cos(a) * EAR_T + 0.007); }, 20, 28);
+const earInnerGeo = new ParametricGeometry((u, v, out) => { const y = mix(0.1, 0.47, v), r = earR(y), a = (u - 0.5) * 2 * 0.72 * Math.sqrt(Math.max(0, 1 - v ** 5)) * (0.72 + 0.28 * Math.min(1, v * 6)); out.set(r * Math.sin(a), y, r * Math.cos(a) * EAR_T + 0.007); }, 20, 28);
 const ears = [-1, 1].map(s => { const g = new THREE.Group(); g.position.set(s * 0.46, 0.3, -0.04); g.rotation.z = -s * 0.24; head.add(g);
   M.ear = M.ear || new THREE.MeshBasicMaterial({ color: 0x101010, side: THREE.DoubleSide }); const ear = new THREE.Mesh(earGeo, M.ear); ear.scale.z = EAR_T; g.add(ear);
   const inner = new THREE.Mesh(earInnerGeo, M.inner); inner.renderOrder = 3; g.add(inner); return g; });
@@ -333,7 +557,7 @@ const ears = [-1, 1].map(s => { const g = new THREE.Group(); g.position.set(s * 
 // A patch is a small ellipse wrapped onto the head's surface, so eyes and markings sit on the face from every angle.
 const PR = 6, PS = 32;
 function makePatch(mat, order) {
-  const geo = new THREE.BufferGeometry(), index = [];
+  const geo = new THREE.BufferGeometry(), index: number[] = [];
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((1 + PR * PS) * 3), 3));
   for (let k = 0; k < PS; k++) index.push(0, 1 + k, 1 + (k + 1) % PS);
   for (let r = 0; r < PR - 1; r++) for (let k = 0; k < PS; k++) { const a = 1 + r * PS + k, b = 1 + r * PS + (k + 1) % PS, c = a + PS, d = b + PS; index.push(a, c, b, b, c, d); }
@@ -362,7 +586,7 @@ const eyes = [-1, 1].map(s => {
 const stripes = [-0.2, 0, 0.2].map(x => ({ x, mesh: makePatch(M.stripe, 3) }));
 
 // Whiskers: three separate hairs per side, each rooted at its own spot on the cheek; light over the face, coat-dark beyond it.
-const whiskers = [];
+const whiskers: { s: number; i: number; pivot: THREE.Group }[] = [];
 for (const s of [-1, 1]) for (let i = 0; i < 3; i++) {
   const pivot = new THREE.Group(); head.add(pivot);
   const pts = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(s * 0.24, 0.005, 0), V(s * 0.44, -0.075, 0)).getPoints(14);
@@ -514,7 +738,7 @@ let hpPlaying = false;
 /* A limb or tail is a "sausage": a tube whose thickness varies along its length and whose end is rounded. */
 const SEG = 48, SIDES = 14, CAP = 5, RINGS = SEG + 1 + CAP;
 function makeSausage(mat, order) {
-  const geo = new THREE.BufferGeometry(), index = [];
+  const geo = new THREE.BufferGeometry(), index: number[] = [];
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(RINGS * SIDES * 3), 3));
   // UV: u wraps around the tube, v runs from shoulder to paw. Needed so a single
   // leg can carry a striped (tabby / rune) texture while the others stay plain.
@@ -533,7 +757,7 @@ const sP = V(0, 0, 0), sT = V(0, 0, 0), sN = V(0, 0, 0), sB = V(0, 0, 0);
 // the stripes would bunch up at the tip. Spreading V by actual arc length
 // makes one stripe occupy the same physical length everywhere.
 const arcLen = new Float32Array(RINGS);
-function shapeSausage(mesh, path, radius, ref, arcLengths) {
+function shapeSausage(mesh: THREE.Mesh, path: THREE.Curve<THREE.Vector3>, radius: (t: number) => number, ref: THREE.Vector3, arcLengths?: Float32Array) {
   const pos = mesh.geometry.attributes.position; let n = 0, endR = 0;
   for (let r = 0; r < RINGS; r++) {
     let rad;
@@ -869,7 +1093,7 @@ let tailLagBuf = 0, tailVelLag = 0;   // lagged copy of the tail's velocity
 // updates on frames that actually get drawn, so a "previous frame" value
 // would jump around whenever the throttle kicked in.
 const SWING_HIST_MAX = 48;
-const swingHist = [];             // [{ t, v }, ...] oldest first
+const swingHist: { t: number; v: number }[] = [];   // oldest first
 let swingHistLast = -1e9;
 const poseTail = (k, swing = 0, breath = 0) => {
   if (Math.abs(k - tailDown) < 0.002 && Math.abs(swing - tailWag) < 0.002 && Math.abs(breath - tailBreath) < 0.002) return;
@@ -940,8 +1164,8 @@ const poseTail = (k, swing = 0, breath = 0) => {
 const SHOULDER = { L: V(-0.25, 1.5, 0.19), R: V(0.25, 1.5, 0.19) };       // world; L is screen left = the cat's right paw
 let LEG_R = 0.16, FOOT = 1;
 const REST = { L: V(-0.23, 0.11, 0.76), R: V(0.23, 0.11, 0.76) }, UP = { L: V(-0.46, 1.1, 0.9), R: V(0.46, 1.1, 0.9) };
-const paws = {};
-for (const side of ['L', 'R']) {
+const paws = {} as Record<Side, Paw>;
+for (const side of ['L', 'R'] as Side[]) {
   // Each leg owns its material: a skin can give one leg a striped (rune) texture
   // or a different solid colour while the other legs keep the coat colour.
   const legMat = flat('#101010');
@@ -970,7 +1194,7 @@ const dynamicHitParts = [bodyMesh, tail, ...['L', 'R'].flatMap(s => [paws[s].cor
 // 单方向探测是不够的：猫头是左右分开的两簇，从耳朵外侧按下时
 // 往中心探会正好从两簇之间的空洞穿过去。
 const HIT_PAD_RADII = [8, 18, 30, 44];
-const PAD_OFFSETS = [];
+const PAD_OFFSETS: number[][] = [];
 for (const radius of HIT_PAD_RADII) {
   for (let a = 0; a < 8; a++) {
     const ang = a * Math.PI / 4 + Math.PI / 8;
@@ -978,9 +1202,9 @@ for (const radius of HIT_PAD_RADII) {
   }
 }
 function propMeshes() {
-  const list = [];
-  if (board.visible) board.traverse(o => { if (o.isMesh) list.push(o); });
-  if (mouseGroup.visible) mouseGroup.traverse(o => { if (o.isMesh) list.push(o); });
+  const list: THREE.Mesh[] = [];
+  if (board.visible) board.traverse(o => { if (o instanceof THREE.Mesh) list.push(o); });
+  if (mouseGroup.visible) mouseGroup.traverse(o => { if (o instanceof THREE.Mesh) list.push(o); });
   return list;
 }
 // 交点是不是「看得见的」。
@@ -1038,6 +1262,34 @@ function hitTest(clientX, clientY) {
 }
 function hitCat(clientX, clientY) { return hitTest(clientX, clientY) === 'cat'; }
 function hitProps(clientX, clientY) { return hitTest(clientX, clientY) === 'props'; }
+// 给「鼠标穿透裁决」用的**轻量**命中：只问「光标附近有没有东西」，不分辨是猫还是道具。
+//
+// hitTest 是给拖动 / 右键菜单用的 —— 精确没打中就往 4 个半径 × 8 个方向再探 32 次
+// （宁可多兜一圈），而且 hitCat / hitProps 各自调一遍。可是穿透裁决每 33~100ms 就要跑一次，
+// 光标停在空白处时每一次都要把那 32+1 次射线全打一遍，太贵。
+// 这里只做「正中心 1 次 + 一圈 8 个方向」，猫和道具合成一趟 —— 空白处真穿透靠的就是它便宜。
+function hitNearAny(clientX, clientY, radius = 10) {
+  const r = renderer.domElement.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  scene.updateMatrixWorld(true);
+  camera.updateMatrixWorld();
+  for (const m of dynamicHitParts) m.geometry.computeBoundingSphere();
+  const nx = (clientX - r.left) / r.width * 2 - 1;
+  const ny = -((clientY - r.top) / r.height * 2 - 1);
+  const pxX = r.width / 2, pxY = r.height / 2;
+  const shoot = (ox, oy) => {
+    hitAt.set(nx + ox / pxX, ny + oy / pxY);
+    hitRay.setFromCamera(hitAt, camera);
+    return hitRay.intersectObjects(catHitParts, true).some(h => hitIsVisible(h.object))
+      || hitRay.intersectObjects(propMeshes(), true).length > 0;
+  };
+  if (shoot(0, 0)) return true;
+  for (let a = 0; a < 8; a++) {
+    const ang = a * Math.PI / 4;
+    if (shoot(Math.cos(ang) * radius, Math.sin(ang) * radius)) return true;
+  }
+  return false;
+}
 const tmpC = V(0, 0, 0), curve = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0));
 const legRadius = t => LEG_R * mix(1.6, 0.8, smooth(0, 0.8, t)), rimRadius = t => legRadius(t) + RIM_W * smooth(0.3, 0.6, t); let RIM_W = 0.03;
 function drawLimb(p, shoulder) {
@@ -1061,16 +1313,16 @@ function drawLimb(p, shoulder) {
 // What stays here is the part that cannot move: applying a proportion
 // rebuilds the torso geometry and re-anchors the limbs, so it has to
 // touch live scene objects.
-const skins = window.createSkins();
+const skins = createSkins();
 const COATS = skins.COATS;
 const SHAPE = skins.SHAPE;
 const WALLS = skins.WALLS;
-const P = skins.defaultShape();
+const P = skins.defaultShape() as Record<string, number>;
 let stern = 0;   // 半垂「严肃眼」的强度：元首猫专用，0 表示普通圆眼
 let currentCoat = 0;   // index of the coat currently worn (used by the debug hooks)
 // Textures painted in the skin editor, keyed by the slot name the skin refers
 // to ('texture:<slot>'). Empty for the built-in coats.
-let currentCustomTextures = {};
+let currentCustomTextures: Record<string, { t: THREE.Texture }> = {};
 
 // ---------------------------------------------------------------------------
 // Painting pipeline
@@ -1125,14 +1377,14 @@ function uploadSources() {
 // The skin currently worn. It may be one of the built-in COATS or a skin the
 // user made in the editor — the latter is not in COATS, so the coat list is
 // kept separately from "what is on the cat right now".
-let currentSkin = null;
+let currentSkin: any = null;
 
 // The editor session, while one is open. See editorBegin() for why this is
 // a separate set of canvases rather than the live ones.
-let editor = null;
+let editor: { base?: any; draft: any; baseId: string; slots: string[]; tex: Record<string, EditorSlot> } | null = null;
 // The skin that was on the cat before the editor opened — restored when the
 // user cancels.
-let prevSkinBeforeEditor = null;
+let prevSkinBeforeEditor: { kind: 'coat'; id: string } | { kind: 'skin'; skin: any } | null = null;
 // Called whenever a slot's texture changes underneath the editor.
 //
 // A saved skin's artwork arrives as a PNG, and decoding it is
@@ -1141,7 +1393,7 @@ let prevSkinBeforeEditor = null;
 // keep showing the flat colour while the cat already wore the real
 // artwork. The editor subscribes to this so it can repaint when the
 // texture lands.
-let editorTextureListener = null;
+let editorTextureListener: ((slot: string) => void) | null = null;
 
 // Apply a skin. `i` is an index into COATS; `skin` is a skin object used
 // as-is. Passing both is a mistake — `skin` wins.
@@ -1203,7 +1455,7 @@ function applySkin(i, skin) {
   M.whiskerOut.color.set(c.whiskerOut || c.line); muzzle.visible = false; chest.visible = false; setHitColor(c.eye);
   // 额头三道装饰纹本来是给虎斑猫用的；花纹皮肤若把它压在深色斑块上会戳出白洞。
   stripes.forEach(s => { s.mesh.visible = !c.noStripes; });
-  [...stageEl.querySelectorAll('#coats button')].forEach((b, n) => b.setAttribute('aria-pressed', n === i));
+  [...stageEl.querySelectorAll('#coats button')].forEach((b, n) => b.setAttribute('aria-pressed', String(n === i)));
 }
 
 // Wear one of the built-in coats.
@@ -1310,12 +1562,11 @@ const PALETTE_PATTERN_SLOTS = {
 //
 // The three are composited into the slot's texture. The base is repainted
 // from scratch on every palette change, so it can never leave a stain.
-function makeSlotTexture() {
+function makeSlotTexture(): SlotCanvas {
   const cv = document.createElement('canvas');
   cv.width = cv.height = TEX_MAX;
-  const ctx = cv.getContext('2d');
+  const ctx = ctx2d(cv);
   const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
   return { canvas: cv, ctx, t };
 }
 
@@ -1349,11 +1600,11 @@ function compositeSlot(slot) {
 // The base layer stays a separate flat colour, so the user can recolour the
 // cat without losing the markings.
 function seedFromCoat(tex, coat) {
-  const tmp = {};
+  const tmp: Record<string, CanvasRenderingContext2D | null> = {};
   for (const slot of ['body', 'head']) {
     const cv = document.createElement('canvas');
     cv.width = cv.height = TEX_MAX;
-    tmp[slot] = cv.getContext('2d');
+    tmp[slot] = ctx2d(cv);
   }
   skins.paintCoat(coat, { body: tmp.body, head: tmp.head, TEX: TEX_MAX, M });
   for (const slot of ['body', 'head']) {
@@ -1362,7 +1613,7 @@ function seedFromCoat(tex, coat) {
     // base colour is handled separately. So the fill is cut out by
     // re-drawing: the markings are opaque, the base is transparent.
     markOnly(tmp[slot], coat.fur);
-    tex[slot].pattern.ctx.drawImage(tmp[slot].canvas, 0, 0);
+    tex[slot].pattern.ctx.drawImage(tmp[slot]!.canvas, 0, 0);
     tex[slot].baseColor = slotColor(coat, slot);
   }
   // The legs and the tail are flat colours (or the rune sleeve).
@@ -1372,7 +1623,7 @@ function seedFromCoat(tex, coat) {
       // Paint the rune sleeve onto a throwaway canvas and copy it in.
       const cv = document.createElement('canvas');
       cv.width = cv.height = TEX_MAX;
-      const g = cv.getContext('2d');
+      const g = ctx2d(cv);
       skins.paintRuneLeg(coat, { leg: g, legTex: { needsUpdate: false }, TEX: TEX_MAX });
       tex[key].pattern.ctx.drawImage(cv, 0, 0);
       tex[key].baseColor = coat.runeBase || '#b0a898';
@@ -1402,7 +1653,7 @@ function markOnly(ctx, furColor) {
   // The fur colour as it landed on the canvas.
   const probe = document.createElement('canvas');
   probe.width = probe.height = 1;
-  const pg = probe.getContext('2d');
+  const pg = ctx2d(probe);
   pg.fillStyle = furColor;
   pg.fillRect(0, 0, 1, 1);
   const fr = pg.getImageData(0, 0, 1, 1).data;
@@ -1428,7 +1679,7 @@ function markOnly(ctx, furColor) {
 // This is a plain function rather than a method on the returned object
 // because editorBegin() calls it, and inside a method `this` is the object,
 // not what it looks like.
-function editorEnd(saved, keepListener) {
+function editorEnd(saved: any, keepListener?: boolean) {
   if (!editor) return null;
   editor = null;
   // The editor is gone — nothing should repaint its canvas any more.
@@ -1445,7 +1696,7 @@ function editorEnd(saved, keepListener) {
   }
   if (prevSkinBeforeEditor) {
     if (prevSkinBeforeEditor.kind === 'coat') {
-      const i = COATS.findIndex(c => c.id === prevSkinBeforeEditor.id);
+      const i = COATS.findIndex(c => c.id === (prevSkinBeforeEditor as { kind: 'coat'; id: string }).id);
       if (i >= 0) applySkin(i, null);
     } else {
       wearSkin(prevSkinBeforeEditor.skin);
@@ -1465,10 +1716,9 @@ function solidTexture(color) {
   if (solidTextureCache.has(key)) return solidTextureCache.get(key);
   const cv = document.createElement('canvas');
   cv.width = cv.height = 4;
-  const g = cv.getContext('2d');
+  const g = ctx2d(cv);
   g.fillStyle = key; g.fillRect(0, 0, 4, 4);
   const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
   solidTextureCache.set(key, t);
   return t;
 }
@@ -1492,7 +1742,7 @@ function applySkinMaterials(c) {
   const isCustom = !COATS.includes(c);
 
   // Which texture object backs each slot.
-  const backing = {
+  const backing: Record<string, THREE.Texture | null> = {
     body: isCustom ? (currentCustomTextures.body ? currentCustomTextures.body.t : solidTexture(c.fur))
       : bodyTex.t,
     head: isCustom ? (currentCustomTextures.head ? currentCustomTextures.head.t : solidTexture(c.fur))
@@ -1532,7 +1782,7 @@ function applySkinMaterials(c) {
     tailTexture: isCustom ? null : tailTex,
   });
 }
-function setWall(i) { stageEl.style.background = WALLS[i][1]; deskMat.color.set(WALLS[i][2]); [...stageEl.querySelectorAll('#walls button')].forEach((b, n) => b.setAttribute('aria-pressed', n === i)); }
+function setWall(i) { stageEl.style.background = WALLS[i][1]; deskMat.color.set(WALLS[i][2]); [...stageEl.querySelectorAll('#walls button')].forEach((b, n) => b.setAttribute('aria-pressed', String(n === i))); }
 // The coat buttons are built by app.js from skins.js (renderCoatButtons).
 // Building them here too used to write into a stub element that never reached
 // the page — the list lived in three places and drifted apart.
@@ -1558,7 +1808,7 @@ function applyShape() {
 }
 SHAPE.forEach(([k, label, lo, hi, d]) => {
   const wrap = document.createElement('label'); wrap.style.cssText = 'display:flex;flex-direction:column;font-size:13px;color:var(--muted)'; wrap.textContent = label;
-  const input = document.createElement('input'); input.type = 'range'; input.id = 'sh-' + k; input.min = lo; input.max = hi; input.step = 0.01; input.value = d;
+  const input = document.createElement('input'); input.type = 'range'; input.id = 'sh-' + k; input.min = String(lo); input.max = String(hi); input.step = '0.01'; input.value = String(d);
   input.oninput = () => { P[k] = +input.value; applyShape(); }; wrap.appendChild(input); $('sliders').appendChild(wrap);
 });
 $('btnResetShape').onclick = () => { SHAPE.forEach(([k, , , , d]) => { P[k] = d; $('sh-' + k).value = d; }); applyShape(); };
@@ -1568,7 +1818,7 @@ $('btnCopy').onclick = () => { const out = $('shapeOut'), note = $('copied'); ou
 /* ---------- state ---------- */
 const RISE = 30, FALL = 46, STRIKE = RISE + FALL;
 const CHIP_MAX = 1200;   // 按键标签最长存活时间（ms）：即使 keyup 丢失也不允许永久驻留
-const S = { last: performance.now(), lastKey: -1e9, lastMouse: -1e9, lastInput: performance.now(), sleepAt: 0, down: new Map(), thump: 0, thumpSide: 0, jolt: -1e9, rate: 0, tailDown: 0, tailWag: 0,
+const S: CatState = { last: performance.now(), lastKey: -1e9, lastMouse: -1e9, lastInput: performance.now(), sleepAt: 0, down: new Map(), thump: 0, thumpSide: 0, jolt: -1e9, rate: 0, tailDown: 0, tailWag: 0,
   // 怒意强度 0..1：由「最近敲键的累积速率」算出来（见渲染循环里那段）。
   // 0 = 平静，1 = 气到不行。头部抖动、怒眉、怒气符号、砸尾巴都由它驱动。
   angry: 0,
@@ -1604,12 +1854,37 @@ const S = { last: performance.now(), lastKey: -1e9, lastMouse: -1e9, lastInput: 
   // 保密模式：正在输入密码时，小猫扭头装作没看见。
   // dir = 密码框相对小猫的方向（-1 在左、+1 在右）；lastInput = 最后一次输入时刻；
   // peekUntil = 偷偷张望的截止时刻；nextPeek = 下一次允许张望的时刻；peeked = 是否已偷看过。
-  secret: null };
+  secret: null,
+  // AI 编程伴侣（Claude Code）的状态。
+  // agent        —— 当前状态：idle / working / thinking / waiting / error / done
+  // agentNextTap —— 下一次「假装敲键盘」的时刻
+  // agentTapAt   —— 最近一次假敲的时刻（用来分辨「这下的 lastKey 是我们自己敲的」）
+  // agentRuffle  —— 炸毛强度 0..1（error 演的），随时间自己消下去
+  // agentHappy   —— 「开心」是不是我们自己给的（done 演的，不是用户撸猫给的）
+  agent: 'idle', agentNextTap: 0, agentTapAt: -1e9,
+  agentRuffle: 0, agentHappy: false,
+  // —— 「用户优先」的配套 ——
+  // agentKeys   —— 假敲此刻按着的键（code）。它们跟真键一样记在 S.down 里，
+  //                单记一份才分得清「哪个是用户按的」，也才能一把全松开。
+  // agentHoldAt —— 假敲按下的那颗键该松开的时刻（到点自动 keyUp）。
+  // agentYield  —— 上一帧用户是否在操作（用来抓「刚被接管 / 用户刚停手」两个瞬间）。
+  // agentDefer  —— 被用户打断而没演成的一次性效果（'error' / 'done'），等用户停手补演。
+  // userAt      —— 用户最近一次真实输入的时刻（真键、鼠标移动 / 按键、撸猫）。
+  agentKeys: new Set(), agentHoldAt: 0, agentYield: false, agentDefer: null, userAt: -1e9,
+  // agentActivity —— working 时「在干什么」：code / command / web / read / task / plan / other / ''
+  //                  （由 agent-bubble.js 的 agentToolActivity 按工具名分出来；只影响敲键节奏）
+  // agentEnterIn   —— 跑命令时再敲几颗字母就该敲回车了
+  agentActivity: '', agentEnterIn: 4,
+  // —— 下面这些原本不在字面量里，是渲染循环 / 事件里才第一次赋值的（原来读到的是 undefined）。
+  //    每一处用法都是「先赋值再读」或 `|| 兜底`，所以 0 / false / null 与 undefined 行为一致；
+  //    这里补上初值，只是为了让 TS 认可这个字面量是完整的。
+  wokeAt: 0, shake: 0, lastSecret: null, lastTurnT: 0, wantStretch: false, pounced: false,
+  loaf: 0, low: 0, pet: false, petSide: 0 };
 const sleeping = t => S.sleepAt && t > S.sleepAt;
-if (VIEW.get('eyes') === 'shut') { S.blinkUntil = 1e13; S.blinkAt = 1e14; } if (VIEW.get('eyes') === 'happy') S.happyUntil = 1e13; if (VIEW.get('coat')) setTimeout(() => setCoat(+VIEW.get('coat')), 0); if (VIEW.get('wall')) setTimeout(() => setWall(+VIEW.get('wall')), 0);   // preview switches
+if (VIEW.get('eyes') === 'shut') { S.blinkUntil = 1e13; S.blinkAt = 1e14; } if (VIEW.get('eyes') === 'happy') S.happyUntil = 1e13; if (VIEW.get('coat')) setTimeout(() => setCoat(+(VIEW.get('coat') as string)), 0); if (VIEW.get('wall')) setTimeout(() => setWall(+(VIEW.get('wall') as string)), 0);   // preview switches
 // 设计稿截图用：关掉随机眨眼，保证每一款都能看清眼睛形状与颜色。
 if (options.stillEyes) { S.blinkAt = 1e14; S.blinkUntil = 0; }
-let SLEEP_AFTER = VIEW.get('sleep') ? +VIEW.get('sleep') * 1000 : (options.sleepMinutes || 5) * 60000;              // falls asleep by itself after this long without keys or mouse
+let SLEEP_AFTER = VIEW.get('sleep') ? +(VIEW.get('sleep') as string) * 1000 : (options.sleepMinutes || 5) * 60000;              // falls asleep by itself after this long without keys or mouse
 const zzz = document.createElement('div'); zzz.className = 'zzz'; zzz.innerHTML = '<span>Z</span><span>Z</span><span>Z</span>'; stageEl.appendChild(zzz);
 // 确保渲染循环处于「运行中」状态。
 //
@@ -1624,6 +1899,8 @@ function ensureRunning() {
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
   if (!raf) raf = requestAnimationFrame(frame);
 }
+// 第一帧画出来了没有 —— 只用来触发一次 options.onFirstFrame。
+let firstFrameDone = false;
 // 有输入了 → 立刻把渲染拉回全速。
 function wake(t) {
   if (S.sleepAt) { S.sleepAt = 0; S.blinkUntil = t + 320; S.blinkAt = t + 620; S.wokeAt = t; S.bounceAt = t + 150; }
@@ -1651,6 +1928,7 @@ function noteMouseMove(t, dx, dy) {
   const instSpeed = dist / dtMove;
   S.moveSpeed = S.moveSpeed * 0.7 + instSpeed * 0.3;
   S.lastMoveAt = t;
+  S.userAt = t;        // 鼠标真的动了 = 用户在操作（AI 伴侣的表演要让位）
 }
 
 function land(p, t) {
@@ -1664,8 +1942,14 @@ function strike(side, x, z, t, key) {
   p.from.copy(p.pos); p.to.set(x, KEY_TOP + 0.09, z); p.tapAt = p.mode === 'up' ? t - RISE : t; p.landed = false; p.pending = key || null; p.mode = 'key';
   S.lastKey = t; lastStrikeAt = t; S.rate = Math.min(12, S.rate + 1); S.lastSide = side;
 }
-function keyDown(code, t = performance.now()) {
-  if (S.down.has(code)) return; wake(t);
+function keyDown(code, t = performance.now(), fake = false) {
+  if (S.down.has(code)) {
+    // 假敲按着的键被用户真按了 → 把假的那下松掉，真键照常生效（用户的键优先）。
+    if (fake || !S.agentKeys.has(code)) return;
+    agentKeyUp(code);
+  }
+  if (!fake) S.userAt = t;
+  wake(t);
   const k = keys.get(code); let side, x, z;
   side = code === 'Space' && t - S.lastMouse < 1600 ? (MOUSE_PAW === 'L' ? 'R' : 'L') : pawFor(code);
   if (k) { x = k.x; z = k.z; if (code === 'Space') x += (side === 'L' ? -1 : 1) * 0.3; } else { x = (side === 'L' ? -1 : 1) * 0.8; z = KB.z0 + 0.55; }
@@ -1675,6 +1959,8 @@ function keyDown(code, t = performance.now()) {
   tailKick(1.5 + 2.4 * clamp(S.rate / 6, 0, 1), t);
 }
 function keyUp(code) {
+  // 假敲的键也走这里 —— 任何释放路径都得把它从 agentKeys 里同步掉，否则会被当成「用户按着的键」。
+  S.agentKeys.delete(code);
   // 先无条件收掉这个键的所有标签：即使 S.down 里已经没有它（keyup 丢了、
   // 或者爪子落地前就松开），也不能因为下面的提前 return 让 chip 永久驻留。
   const t = performance.now();
@@ -1683,11 +1969,35 @@ function keyUp(code) {
   const k = keys.get(code); if (k) k.down = false;
   if (![...S.down.values()].includes(side)) paws[side].held = 0;
 }
+// ---------- AI 编程伴侣的「假敲」 ----------
+//
+// 走 keyDown/keyUp 同一套：键帽真的沉下去、亮一下、冒出标签，爪子也真的按下去 ——
+// 看上去跟用户在打字没有区别（区别只在于没人按键）。
+// 两点不同：记在 S.agentKeys 里（用户一接管就全松），不记 userAt（那不是用户输入）。
+function agentKeyDown(code, t) {
+  if (S.down.has(code) || !keys.has(code)) return false;
+  S.agentKeys.add(code); keyDown(code, t, true); return true;
+}
+function agentKeyUp(code) { if (S.agentKeys.has(code)) keyUp(code); }
+function releaseAgentKeys() { if (S.agentKeys.size) [...S.agentKeys].forEach(agentKeyUp); }
+// 用户停手多久之后，AI 伴侣的表演才接着演（毫秒）。
+// 2400：KuroCat 的 notifyRealUserInput() 用的就是这个数（agentCompanion.ts:214），
+// 它的注释说「比 2D 那边 2200ms 的鼠标保持再长一点，用户的键鼠永远不该跟自动敲键打架」。
+const AGENT_YIELD_MS = 2400;
+// 假敲的候选键：字母区。随机挑，挑到用户按着的那颗就换一颗。
+const AGENT_KEYS = [...keys.keys()].filter(c => /^Key[A-Z]$/.test(c));
+// 一次性效果：error = 炸毛 + 抖一下（抖复用「刚睡醒」那套，帧里按 S.wokeAt 算 S.shake）；
+// done = 眯眼开心（复用现成的 happy 状态，跟被撸时是同一套）。
+// 抽成函数是因为用户正在操作时不能演 —— 得先存着（agentDefer），停手了再补。
+function agentOneShot(s, t) {
+  if (s === 'error') { S.agentRuffle = 1; S.wokeAt = t; }
+  else if (s === 'done') { S.agentHappy = true; S.happyUntil = Math.max(S.happyUntil, t + 2600); }
+}
 function addChip(k) { const el = document.createElement('div'); el.className = 'chip'; el.textContent = k.label; stageEl.appendChild(el); S.chips.push({ el, k, code: k.code, born: performance.now(), gone: 0 }); }
 
 let demo = false;
 const stopDemo = () => { if (!demo) return; demo = false; $('btnDemo').textContent = '播放演示'; hintEl.textContent = '正在跟随你的键盘'; [...S.down.keys()].forEach(keyUp); };
-let lastPointer = null;
+let lastPointer: { x: number; y: number } | null = null;
 on('pointermove', e => { const r = stageEl.getBoundingClientRect(); S.pointer = { x: (e.clientX - r.left) / r.width * 2 - 1, y: (e.clientY - r.top) / r.height * 2 - 1 };
   if (e.pointerType === 'touch') return;
   // ⚠️ 窗口内的指针移动也走 push 通道（甩动），**不再**直接改 wigX。
@@ -1705,7 +2015,7 @@ on('pointermove', e => { const r = stageEl.getBoundingClientRect(); S.pointer = 
 const petRay = new THREE.Raycaster(), petAt = new THREE.Vector2();
 const onHeadAt = e => { if (!stageEl.contains(e.target) || (e.target.closest && e.target.closest('button, input, a'))) return 0; const r = renderer.domElement.getBoundingClientRect(); petAt.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height * 2 - 1)); petRay.setFromCamera(petAt, camera);
   if (!petRay.intersectObject(head, true).length) return 0; proj.setFromMatrixPosition(head.matrixWorld).project(camera); return petAt.x > proj.x ? -1 : 1; };
-on('pointerdown', e => { if (options.noPet) return; const t = performance.now(), side = onHeadAt(e); if (side) { wake(t); S.pet = true; S.petSide = side; S.happyUntil = 1e15; return; }
+on('pointerdown', e => { if (options.noPet) return; const t = performance.now(), side = onHeadAt(e); if (side) { wake(t); S.userAt = t; S.pet = true; S.petSide = side; S.happyUntil = 1e15; return; }
 });
 on('pointerout', e => { if (!e.relatedTarget) S.pointer = null; });   // cursor left the window: stop staring at where it was
 const endPet = () => { if (S.pet) { S.pet = false; S.happyUntil = performance.now() + 900; } };
@@ -1714,7 +2024,7 @@ $('btnDemo').onclick = () => { if (demo) stopDemo(); else { demo = true; demoI =
 $('btnSleep').onclick = () => { stopDemo(); S.sleepAt = performance.now() + 300; S.lastKey = S.lastMouse = -1e9; };
 $('btnSpin').onclick = () => { S.spinning = true; S.spin = 0; S.spinDir = 1; };   // spinDir 要一起复位 —— 皮肤编辑器可能把它设成 -1
 
-const DEMO = 'hello jibacat '; let demoI = 0, demoNext = performance.now() + 900, demoHold = null, demoRest = false;
+const DEMO = 'hello jibacat '; let demoI = 0, demoNext = performance.now() + 900, demoHold = null as string | null, demoRest = false;
 function runDemo(t) {
   if (!demo || t < demoNext) return;
   if (demoHold) { keyUp(demoHold); demoHold = null; demoNext = t + rnd(70, 170); if (demoRest) { demoRest = false; demoNext = t + 6200; S.demoMouse = t + 4600; S.lastMouse = t; } return; }
@@ -1893,7 +2203,55 @@ function frame() {
   const ease = k => 1 - Math.exp(-dt * k);
   runDemo(t);
   if (!S.sleepAt && !demo && !S.secret && t - S.lastInput > SLEEP_AFTER) S.sleepAt = t;
-  if (VIEW.get('pose')) { S.act = VIEW.get('pose'); S.actUntil = t + (+VIEW.get('left') || 900); }   // preview switch: hold one idle action at a chosen moment
+  if (VIEW.get('pose')) { S.act = VIEW.get('pose'); S.actUntil = t + (+(VIEW.get('left') as string) || 900); }   // preview switch: hold one idle action at a chosen moment
+  // ---------- AI 编程伴侣 ----------
+  //
+  // Claude Code 那边有动静时，猫自己演出来 —— 全部复用现成的机制：
+  // 敲键盘用 strike()（跟真按键同一套爪子动画）、抖一下用 S.wokeAt、
+  // 开心用 S.happyUntil。不另起一套动画系统。
+  const agent = S.agent;
+  // —— 用户优先 ——
+  // 用户自己在敲键盘 / 动鼠标 / 撸猫的时候，状态表演一律让位：假敲停、头不摆、
+  // 眼睛不接管 —— 用户看到的是自己的输入动画。
+  // （气泡不归这儿管，状态气泡照常显示。）
+  // 「在操作」的判据：真键按着、鼠标按着、正在被撸、正在输密码，
+  // 或者停手还不满 AGENT_YIELD_MS（打字是一阵一阵的，字间停顿不该让猫插进来）。
+  let userKeys = 0; S.down.forEach((_, code) => { if (!S.agentKeys.has(code)) userKeys++; });
+  const userBusy = userKeys > 0 || S.mouseDown || !!S.pet || !!S.secret || t - S.userAt < AGENT_YIELD_MS;
+  if (userBusy && !S.agentYield) {
+    // 刚被接管：假敲按着的键立刻松开，别跟用户的爪子抢键盘。
+    releaseAgentKeys();
+    // done 演到一半的「开心」也收掉（用户自己撸出来的开心不动）。
+    if (S.agentHappy && !S.pet) { S.agentHappy = false; S.happyUntil = Math.min(S.happyUntil, t); }
+  } else if (!userBusy && S.agentYield) {
+    // 用户停手了：接着演。
+    S.agentNextTap = t + 180; S.agentHoldAt = 0;
+    if (S.agentDefer) { agentOneShot(S.agentDefer, t); S.agentDefer = null; }
+  }
+  S.agentYield = userBusy;
+  // 状态表演的总开关（idle 不表演；睡觉、输密码时也不演）。
+  const agentOn = agent !== 'idle' && !userBusy && !sleeping(t) && !S.secret;
+  // 「真的在敲键盘」：按下去 → 停一会儿 → 松开 → 隔一下再按下一颗。
+  // 走 keyDown/keyUp 同一套，所以键帽会真的下沉、变色、冒标签（不再是空挥爪子）。
+  // 节奏跟着「在干什么」走（activityOf 分类，气泡上的文字是同一套）：
+  //   写代码 —— 180~360ms 一颗，快；
+  //   跑命令 —— 420~700ms 一颗，慢，而且每 3~5 颗敲一下回车（敲完一行就执行）；
+  //   其余（读代码 / 查资料 / 子任务…）—— 280~480ms。
+  // 最快那一档的稳态 S.rate ≈ 4.2，低于 5.5 的生气阈值 —— 那是留给「真敲太快」的。
+  if (agentOn && agent === 'working') {
+    if (S.agentKeys.size && t >= S.agentHoldAt) releaseAgentKeys();
+    if (!S.agentKeys.size && t >= S.agentNextTap) {
+      const act = S.agentActivity;
+      let code: string | null = null;
+      if (act === 'command' && --S.agentEnterIn <= 0) { code = 'Enter'; S.agentEnterIn = 3 + ((Math.random() * 3) | 0); }
+      for (let i = 0; i < 6 && !code; i++) { const c = AGENT_KEYS[(Math.random() * AGENT_KEYS.length) | 0]; if (!S.down.has(c)) code = c; }
+      if (code && agentKeyDown(code, t)) {
+        S.agentNextTap = t + (act === 'command' ? 420 + Math.random() * 280 : act === 'code' ? 180 + Math.random() * 180 : 280 + Math.random() * 200);
+        S.agentHoldAt = t + (act === 'command' ? 110 : 70) + Math.random() * 50;
+        S.agentTapAt = t;    // 记住这是「假的」：idle 时才知道该不该把 lastKey 清掉
+      } else S.agentNextTap = t + 60;
+    }
+  }
   const typing = t - S.lastKey < 3000, hover = VIEW.has('hover') || t - S.lastKey < 900, asleep = sleeping(t);   // hover: paws stay raised only briefly after the last key
   // 演示模式里「鼠标自己在动」—— 走 push 通道。
   // 它属于「跟随演示」，不是随机躁动，所以不占用 wigX（那是躁动专用的）。
@@ -2016,6 +2374,11 @@ function frame() {
   // Crouching makes the cat tremble, and the tail trembles with it. This one
   // IS a clock, but it only runs while the cat is actually crouching.
   if (crouchNow) tailWagNow += Math.sin(t / 60) * 0.16;
+  // AI 编程伴侣：思考的时候尾巴慢慢地摇；干完了摇得欢快一点。
+  // 这两条是叠在弹簧尾巴上的**额外**摆动，不去 kick 弹簧 ——
+  // kick 出来的会像打字时那样一抽一抽，这里要的是慢悠悠地晃。
+  if (agentOn && agent === 'thinking') tailWagNow += Math.sin(t / 1500) * 0.09;
+  if (agentOn && agent === 'done') tailWagNow += Math.sin(t / 230) * 0.2;
   S.tailWag = tailWagNow;
 
   if (dead) return;
@@ -2054,7 +2417,7 @@ function frame() {
   // 两个基准取景一个都没动，只有中间那 8% 的窄带被抹平了。
   const aspect = w / h, fov = aspect >= 1 ? 31 : 31 + 7 * Math.min(1, (1 - aspect) / 0.08);
   if (camera.aspect !== aspect || camera.fov !== fov) { camera.aspect = aspect; camera.fov = fov; camera.updateProjectionMatrix(); }
-  if (VIEW.has('a')) S.spin = +VIEW.get('a');
+  if (VIEW.has('a')) S.spin = +(VIEW.get('a') as string);
   // 自动旋转：dir 决定往哪转。
   //   dir=+1 → S.spin 递增（相机绕到 +X 侧，猫脸朝屏幕左甩）
   //   dir=-1 → S.spin 递减（相机绕到 -X 侧，猫脸朝屏幕右甩）
@@ -2069,7 +2432,7 @@ function frame() {
 
   // keys
   const jolt = 0.03 * Math.exp(-(t - S.jolt) / 55); board.position.y = -jolt;
-  keys.forEach(k => { if (!k.down && k.glow > 0) k.glow = Math.max(0, k.glow - dt * 5); k.mesh.position.y = 0.145 - (k.down ? 0.045 : 0); k.mesh.material.color.copy(k.base).lerp(hitColor, k.glow); });
+  keys.forEach(k => { if (!k.down && k.glow > 0) k.glow = Math.max(0, k.glow - dt * 5); k.mesh.position.y = 0.145 - (k.down ? 0.045 : 0); (k.mesh.material as THREE.MeshBasicMaterial).color.copy(k.base).lerp(hitColor, k.glow); });
 
   // body
   S.phase += dt * (asleep ? 0.9 : 1.7 + Math.min(1.4, S.rate * 0.14));
@@ -2080,7 +2443,12 @@ function frame() {
   if (pouncing && actLeft <= 520 && !S.pounced) { S.pounced = true; S.bounceAt = t; } if (!pouncing) S.pounced = false;
   S.loaf = 0; S.low = (S.low || 0) + ((stretching ? 1 : crouch ? 0.55 : 0) - (S.low || 0)) * ease(crouch ? 9 : 5);
   const loaf = S.loaf, squat = 1 - 0.4 * loaf - 0.16 * S.low;       // asleep the cat settles down into a loaf; a stretch dips the chest
-  torso.scale.set(P.bodyW * (1 + 0.14 * loaf + breath * (0.012 + 0.012 * loaf) - bounce * 0.03), P.bodyH * squat * (1 + breath * 0.012 + bounce * 0.05 - S.thump * (0.012 + 0.02 * fast)), 1 + 0.1 * loaf + breath * 0.02);
+  // 炸毛（error 演的）：没有「毛一根根竖起来」的模型，
+  // 用身体胀大一点点来表现。只胀 4% —— 再多就成了「变胖」，不是「炸毛」。
+  // 强度自己慢慢消下去，所以不会一直胀着。
+  S.agentRuffle = Math.max(0, (S.agentRuffle || 0) - dt * 0.5);
+  const ruffle = S.agentRuffle;
+  torso.scale.set(P.bodyW * (1 + 0.14 * loaf + breath * (0.012 + 0.012 * loaf) - bounce * 0.03 + 0.04 * ruffle), P.bodyH * squat * (1 + breath * 0.012 + bounce * 0.05 - S.thump * (0.012 + 0.02 * fast)), 1 + 0.1 * loaf + breath * 0.02 + 0.05 * ruffle);
   // The body leans toward what the paws are doing, so the arms keep their length instead of stretching.
   // 前倾目标：手伸到多远，猫的上半身就跟进多少。
   //
@@ -2127,9 +2495,17 @@ function frame() {
   if (secret) { S.act = null; S.actUntil = 0; S.nextAct = t + 4000; }
   // While the real cursor is moving, the cat watches the cursor itself: direction is measured from the head's place on screen.
   const follow = mousing && S.pointer && !(demo && t < S.demoMouse); let pdx = 0, pdy = 0;
-  if (follow) { proj.setFromMatrixPosition(head.matrixWorld).project(camera); pdx = S.pointer.x - proj.x; pdy = S.pointer.y + proj.y; }
-  const turnT = asleep ? 0 : secret ? secretTurn(secret, S.secret.dir) : follow ? clamp(pdx * 0.5, -0.4, 0.4) : mousing ? -0.36 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.3 : 0.3) : S.act === 'lookL' ? -0.45 : S.act === 'lookR' ? 0.45 : S.pointer && !typing ? clamp(S.pointer.x, -1, 1) * 0.22 : 0;
-  const nodT = asleep ? 0.5 : secret ? (secret === 'peek' ? -0.05 : 0.12) : yawning ? -0.3 * yawn : crouch ? 0.16 : happy ? -0.12 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer.y * 0.2, -0.16, 0.2) : 0, tiltT = asleep ? 0.16 : secret ? (secret === 'peek' ? 0.08 : -0.05) : licking ? -0.12 : S.act === 'tilt' ? 0.2 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : 0;
+  if (follow) { proj.setFromMatrixPosition(head.matrixWorld).project(camera); pdx = S.pointer!.x - proj.x; pdy = S.pointer!.y + proj.y; }
+  let turnT = asleep ? 0 : secret ? secretTurn(secret, S.secret!.dir) : follow ? clamp(pdx * 0.5, -0.4, 0.4) : mousing ? -0.36 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.3 : 0.3) : S.act === 'lookL' ? -0.45 : S.act === 'lookR' ? 0.45 : S.pointer && !typing ? clamp(S.pointer!.x, -1, 1) * 0.22 : 0;
+  let nodT = asleep ? 0.5 : secret ? (secret === 'peek' ? -0.05 : 0.12) : yawning ? -0.3 * yawn : crouch ? 0.16 : happy ? -0.12 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer!.y * 0.2, -0.16, 0.2) : 0, tiltT = asleep ? 0.16 : secret ? (secret === 'peek' ? 0.08 : -0.05) : licking ? -0.12 : S.act === 'tilt' ? 0.2 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : 0;
+  // AI 编程伴侣的表演盖过日常动作（鼠标跟随、待机小动作）——
+  // Claude Code 在等你确认的时候，猫得看着你，不能还在追着鼠标跑。
+  // 但让位给保密模式（输密码时什么都不许看）和用户自己的操作（见帧里的 userBusy）。
+  if (agentOn) {
+    if (agent === 'waiting') { turnT = 0; nodT = -0.22; tiltT = 0; }        // 抬头看屏幕中间（看你）
+    else if (agent === 'thinking') { turnT = 0; nodT = -0.1; tiltT = 0; }    // 眼睛往上看
+    else if (agent === 'error') { turnT = 0; nodT = 0.16; tiltT = 0.04; }    // 低下头，炸毛
+  }
   // 保密模式下转头要更利落：偷看时得快点转过去，被发现时也得立刻转回来。
   const turnEase = secret ? 14 : 7;
   S.turn += (turnT - S.turn) * ease(turnEase); S.nod += (nodT - S.nod) * ease(secret ? 11 : 6); S.tilt += (tiltT - S.tilt) * ease(secret ? 11 : 5);
@@ -2151,13 +2527,26 @@ function frame() {
   { const py = head.position.y; headFix.matrix.set(1, -sx, 0, sx * py,  0, 1, 0, 0,  0, -fwd, 1, fwd * py,  0, 0, 0, 1); }
   const flick = S.act === 'ear' ? Math.sin((S.actUntil - t) / 420 * Math.PI * 2) * 0.28
     : (S.secret && S.secret.jumpAt && t - S.secret.jumpAt < 260) ? Math.sin((t - S.secret.jumpAt) / 260 * Math.PI * 2) * 0.16 : 0;   // 偷看被抓住时耳朵抖一下
-  { const relax = S.lidDir < 0 ? 0.2 * smooth(0.5, 1, S.lid) : 0; ears[0].rotation.z = 0.24 + relax + flick; ears[1].rotation.z = -0.24 - relax - flick * 0.5; ears[0].rotation.x = ears[1].rotation.x = -0.32 * fast; }
+  { const relax = S.lidDir < 0 ? 0.2 * smooth(0.5, 1, S.lid) : 0; ears[0].rotation.z = 0.24 + relax + flick + 0.16 * ruffle; ears[1].rotation.z = -0.24 - relax - flick * 0.5 - 0.16 * ruffle; ears[0].rotation.x = ears[1].rotation.x = -0.32 * fast; }   // ruffle: 炸毛时两只耳朵往外支起来
 
   // eyes
   if (t > S.blinkAt) { S.blinkUntil = t + 130; S.blinkAt = t + rnd(2600, 5600); }
   S.lidDir = 1;                      // happy: lower lid rises into an arch; blink and sleep: upper lid comes down
   const lidT = asleep || t < S.blinkUntil || happy || licking || stretching || yawn > 0.25 ? 1 : 0; S.lid += (lidT - S.lid) * (1 - Math.exp(-realDt * (lidT > S.lid ? 34 : 16)));   // eyelids keep real time even if frames are dropped
-  const gx = secret ? (secret === 'peek' ? S.secret.dir * 0.55 : -S.secret.dir * 0.5) : follow ? clamp(pdx * 2.2, -1, 1) : mousing ? -0.8 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.5 : 0.5) : S.pointer ? clamp(S.pointer.x * 1.2, -1, 1) : 0, gy = follow ? clamp(pdy * 2.2, -1, 1) : looking || mousing ? 1 : S.pointer ? clamp(S.pointer.y * 1.3, -1, 1) : 0;
+  // AI 编程伴侣的视线：干活时盯着键盘，思考 / 等确认时往上看。
+  // 优先级在鼠标跟随之上（鼠标在动也得先看「在干活」的那块屏幕），
+  // 但让位给保密模式（输密码时什么都不许看）和用户自己的操作（见帧里的 userBusy）。
+  // ⚠️ `idle` **不接管视线**：它是默认状态，一旦接管猫就不看鼠标了，
+  //    「跟随光标」这个基本功能会莫名其妙失灵。
+  // gx 正负 = 左右；gy 正负 = 上下（正 = 往下看键盘，负 = 往上看）。
+  let agentGx = 0, agentGy = 0, agentHas = false;
+  if (agentOn) {
+    if (agent === 'working') { agentHas = true; agentGx = S.lastSide === 'L' ? -0.5 : 0.5; agentGy = 1; }
+    else if (agent === 'thinking') { agentHas = true; agentGx = 0; agentGy = -0.45; }
+    else if (agent === 'waiting') { agentHas = true; agentGx = 0; agentGy = -0.3; }
+    else if (agent === 'done') { agentHas = true; agentGx = 0; agentGy = -0.15; }
+  }
+  const gx = secret ? (secret === 'peek' ? S.secret!.dir * 0.55 : -S.secret!.dir * 0.5) : agentHas ? agentGx : follow ? clamp(pdx * 2.2, -1, 1) : mousing ? -0.8 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.5 : 0.5) : S.pointer ? clamp(S.pointer!.x * 1.2, -1, 1) : 0, gy = agentHas ? agentGy : follow ? clamp(pdy * 2.2, -1, 1) : looking || mousing ? 1 : S.pointer ? clamp(S.pointer!.y * 1.3, -1, 1) : 0;
   S.gazeX += (gx - S.gazeX) * ease(9); S.gazeY += (gy - S.gazeY) * ease(9);
   // 保密模式的三种眼神：
   //   away —— 眼睛半眯、目光飘向别处，一副「我不知道你在干嘛」的迷茫；
@@ -2214,7 +2603,7 @@ function frame() {
       if (p.held) { p.pos.x += (p.to.x - p.pos.x) * ease(30); p.pos.z += (p.to.z - p.pos.z) * ease(30); p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30); }
       else if (side === MOUSE_PAW && mouseOn && since > STRIKE + 110) { p.mode = 'mouse'; tmpGoal.copy(mouseGroup.position); tmpGoal.y = 0.3 - (S.mouseDown ? 0.05 : 0); tmpGoal.z += 0.02; p.pos.lerp(tmpGoal, ease(16)); }
       else if (licking && side === 'R' && since > STRIKE + 110) { p.mode = 'lick'; head.getWorldPosition(tmpGoal); tmpGoal.x += 0.06; tmpGoal.y += -0.5 * P.headSize - Math.sin(t / 140) * 0.06; tmpGoal.z += 0.66 * P.headSize; p.pos.lerp(tmpGoal, ease(12)); }
-      else if (swat && side === (S.pointer && S.pointer.x > 0 ? 'R' : 'L') && since > STRIKE + 110) { p.mode = 'swat'; tmpGoal.set((side === 'L' ? -1 : 1) * 0.62, 1.25, 1.05); p.pos.lerp(tmpGoal, ease(26)); }
+      else if (swat && side === (S.pointer && S.pointer!.x > 0 ? 'R' : 'L') && since > STRIKE + 110) { p.mode = 'swat'; tmpGoal.set((side === 'L' ? -1 : 1) * 0.62, 1.25, 1.05); p.pos.lerp(tmpGoal, ease(26)); }
       else if ((stretching || loaf > 0.05) && since > STRIKE + 110) { p.mode = 'rest'; tmpGoal.copy(REST[side]); tmpGoal.z += stretching ? 0.85 : 0.2 * loaf; p.pos.lerp(tmpGoal, ease(8)); }
       else if (since > STRIKE + 110) { p.mode = hover ? 'up' : 'rest'; const goal = hover ? tmpGoal.copy(UP[side]) : REST[side]; if (hover) goal.z += fwd * 0.6; p.pos.lerp(goal, ease(hover ? 20 : 9)); if (hover) p.pos.y += Math.sin(t / 240 + (side === 'L' ? 0 : 1.8)) * 0.004; }
     }
@@ -2222,6 +2611,7 @@ function frame() {
   }
 
   renderer.render(scene, camera);
+  if (!firstFrameDone) { firstFrameDone = true; if (options.onFirstFrame) options.onFirstFrame(); }
   // labels above the keys that were hit
   tongue.visible = licking && paws.R.mode === 'lick'; if (tongue.visible) { const k = Math.sin(t / 140); tongue.position.y = -0.38 - 0.05 * k; tongue.scale.set(0.06, 0.085 + 0.03 * k, 0.04); }
   mouth.visible = yawn > 0.04; if (mouth.visible) fillPatch(mouth, 0, -0.29 - 0.05 * yawn, 0.03 + 0.085 * yawn, 0.01 + 0.14 * yawn, 0, 0.012);
@@ -2317,8 +2707,7 @@ function wearSkin(skin) {
     const img = new Image();
     img.onload = () => {
       const t = new THREE.CanvasTexture(img);
-      t.colorSpace = THREE.SRGBColorSpace;
-      custom[slot] = { t };
+          custom[slot] = { t };
       // The image may arrive after the skin is on, so re-apply.
       if (currentSkin === c) applySkinMaterials(c);
     };
@@ -2354,7 +2743,7 @@ function wearSkin(skin) {
 // so swapping the base does not throw the painting away.
 //
 // Returns the draft skin the editor starts with.
-function editorBegin(base, carry) {
+function editorBegin(base: any, carry?: Record<string, HTMLCanvasElement>) {
   // Close any previous session first.
   //
   // The listener is kept: the editor panel is still on screen and is about
@@ -2509,7 +2898,7 @@ function editorBegin(base, carry) {
   // want the tuxedo's markings instead of the tabby's. The id is enough:
   // the coat itself lives in COATS, and a user-made skin carries its own
   // artwork with it.
-  editor.base = base && base.kind === 'coat' ? base.id
+  editor!.base = base && base.kind === 'coat' ? base.id
     : (base && base.kind === 'skin' && base.skin ? base.skin.id : '');
   for (const slot of slots) {
     compositeSlot(slot);
@@ -2518,7 +2907,7 @@ function editorBegin(base, carry) {
     pushHistory(tex[slot]);
   }
   editorPreview();
-  return editor.draft;
+  return editor!.draft;
 }
 
 // Split a saved artwork image into the base colour and the pattern.
@@ -2545,7 +2934,7 @@ function splitArtwork(img, slot, draft, slotName) {
   const base = slotColor(draft, slotName);
   const cv = document.createElement('canvas');
   cv.width = cv.height = TEX_MAX;
-  const g = cv.getContext('2d');
+  const g = ctx2d(cv);
   g.drawImage(img, 0, 0, TEX_MAX, TEX_MAX);
   markOnly(g, base);
   slot.pattern.ctx.clearRect(0, 0, TEX_MAX, TEX_MAX);
@@ -2663,7 +3052,7 @@ function editorPreview() {
   for (const slot of editor.slots) live[slot] = { t: editor.tex[slot].live.t };
   skins.applyLegs({ ...d, legs: legSpec }, legs, { textures: null, custom: live });
   skins.applyTail({ ...d, tailSpec: 'texture:tail' }, M.tail, { custom: live, tailTexture: null });
-  return editor.draft;
+  return editor!.draft;
 }
 
 // The editor's draft skin — what the user is working on.
@@ -2766,11 +3155,11 @@ function refreshPattern(scope) {
   const want = scope || ['body', 'head'];
   const slots = ['body', 'head'].filter(s => want.includes(s));
   if (!slots.length) return;
-  const tmp = {};
+  const tmp: Record<string, CanvasRenderingContext2D | null> = {};
   for (const slot of slots) {
     const cv = document.createElement('canvas');
     cv.width = cv.height = TEX_MAX;
-    tmp[slot] = cv.getContext('2d');
+    tmp[slot] = ctx2d(cv);
   }
   // paintCoat fills the canvas with the fur colour and draws the markings
   // on top; markOnly then cuts the fur colour back out, leaving the
@@ -2780,7 +3169,7 @@ function refreshPattern(scope) {
   // scratch context — their contents are never copied back.
   const scratch = document.createElement('canvas');
   scratch.width = scratch.height = TEX_MAX;
-  const scratchCtx = scratch.getContext('2d');
+  const scratchCtx = ctx2d(scratch);
   skins.paintCoat(d, {
     body: tmp.body || scratchCtx,
     head: tmp.head || scratchCtx,
@@ -2789,7 +3178,7 @@ function refreshPattern(scope) {
   for (const slot of slots) {
     markOnly(tmp[slot], d.fur);
     editor.tex[slot].pattern.ctx.clearRect(0, 0, TEX_MAX, TEX_MAX);
-    editor.tex[slot].pattern.ctx.drawImage(tmp[slot].canvas, 0, 0);
+    editor.tex[slot].pattern.ctx.drawImage(tmp[slot]!.canvas, 0, 0);
   }
   // The rune sleeve is drawn by its own painter. It belongs to a leg, and
   // a leg is never in a palette colour's scope, so it is left alone here.
@@ -2799,7 +3188,7 @@ function refreshPattern(scope) {
     if (spec === 'rune') {
       const cv = document.createElement('canvas');
       cv.width = cv.height = TEX_MAX;
-      const g = cv.getContext('2d');
+      const g = ctx2d(cv);
       skins.paintRuneLeg(d, { leg: g, legTex: { needsUpdate: false }, TEX: TEX_MAX });
       editor.tex[key].pattern.ctx.clearRect(0, 0, TEX_MAX, TEX_MAX);
       editor.tex[key].pattern.ctx.drawImage(cv, 0, 0);
@@ -2861,12 +3250,12 @@ function editorRebase(base) {
   // They are copied onto fresh canvases: editorBegin() throws the old
   // session's textures away, and a canvas that is about to be discarded
   // cannot be drawn onto afterwards.
-  const keepStrokes = {};
+  const keepStrokes: Record<string, HTMLCanvasElement> = {};
   for (const slot of editor.slots) {
     const src = editor.tex[slot].stroke.canvas;
     const cv = document.createElement('canvas');
     cv.width = cv.height = TEX_MAX;
-    cv.getContext('2d').drawImage(src, 0, 0);
+    ctx2d(cv).drawImage(src, 0, 0);
     keepStrokes[slot] = cv;
   }
 
@@ -2899,7 +3288,7 @@ function editorRebase(base) {
   // that is left is to composite them into the live texture.
   for (const slot of editor.slots) compositeSlot(slot);
   editorPreview();
-  return editor.draft;
+  return editor!.draft;
 }
 
 // Editor: paint on one of the session's stroke layers.
@@ -3028,7 +3417,7 @@ function editorPreviewStroke(slot, ops) {
   if (!s.scratch) {
     const cv = document.createElement('canvas');
     cv.width = cv.height = T;
-    s.scratch = { canvas: cv, ctx: cv.getContext('2d') };
+    s.scratch = { canvas: cv, ctx: ctx2d(cv) };
   }
   const sg = s.scratch.ctx;
   sg.clearRect(0, 0, T, T);
@@ -3092,7 +3481,7 @@ function pushHistory(s) {
   if (!s.history) s.history = [];
   const cv = document.createElement('canvas');
   cv.width = cv.height = TEX_MAX;
-  cv.getContext('2d').drawImage(s.stroke.canvas, 0, 0);
+  ctx2d(cv).drawImage(s.stroke.canvas, 0, 0);
   s.history.push(cv);
   while (s.history.length > 40) s.history.shift();
 }
@@ -3173,7 +3562,7 @@ function editorExport(texSize) {
     } else {
       const small = document.createElement('canvas');
       small.width = small.height = size;
-      const g = small.getContext('2d');
+      const g = ctx2d(small);
       g.imageSmoothingQuality = 'high';
       g.drawImage(cv, 0, 0, size, size);
       textures[slot] = small.toDataURL('image/png');
@@ -3201,7 +3590,7 @@ function editorExport(texSize) {
 // drawn on and then erased is also fully transparent. Either way there is
 // nothing worth exporting.
 function hasInk(canvas) {
-  const g = canvas.getContext('2d');
+  const g = ctx2d(canvas);
   const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
   for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
   return false;
@@ -3211,7 +3600,7 @@ function hasInk(canvas) {
 function downscaleDataURL(canvas, size) {
   const small = document.createElement('canvas');
   small.width = small.height = size;
-  const g = small.getContext('2d');
+  const g = ctx2d(small);
   g.imageSmoothingQuality = 'high';
   g.drawImage(canvas, 0, 0, size, size);
   return small.toDataURL('image/png');
@@ -3241,7 +3630,7 @@ return {
     if (!c) return {};
     const keys = ['fur', 'patch', 'line', 'eye', 'whisker', 'whiskerOut', 'stripe', 'inner', 'tail',
       'patchA', 'patchB', 'runeBase', 'runeInk', 'runeGlow', 'ink', 'browInk', 'shade'];
-    const out = { __id: c.id };
+    const out: Record<string, any> = { __id: c.id };
     for (const k of keys) if (c[k]) out[k] = c[k];
     // 腿部和尾巴的实际材质颜色（从 THREE 材质读，不是从配置读）
     out.__legL = '#' + paws.L.legMat.color.getHexString();
@@ -3264,11 +3653,11 @@ return {
 
   debugTextureStats() {
     const stat = (canvas) => {
-      const g = canvas.getContext('2d');
+      const g = ctx2d(canvas);
       const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
       let r = 0, gg = 0, b = 0;
       const hist = new Array(16).fill(0);
-      const px = [];
+      const px: number[] = [];
       for (let i = 0; i < d.length; i += 4) {
         r += d[i]; gg += d[i+1]; b += d[i+2];
         const lum = (d[i] * 3 + d[i+1] * 6 + d[i+2]) / 10;
@@ -3283,7 +3672,7 @@ return {
 
   debugTextureHash() {
     const hashCanvas = (cv) => {
-      const g = cv.getContext('2d');
+      const g = ctx2d(cv);
       const d = g.getImageData(0, 0, cv.width, cv.height).data;
       let h1 = 0x811c9dc5, h2 = 0x01000193;
       for (let i = 0; i < d.length; i++) {
@@ -3293,7 +3682,7 @@ return {
       }
       return { h1: h1.toString(16).padStart(8, '0'), h2: h2.toString(16).padStart(8, '0'), px: d.length };
     };
-    const out = { body: hashCanvas(bodyTex.g.canvas), head: hashCanvas(headTex.g.canvas), size: TEX * TEX * 4 };
+    const out: Record<string, any> = { body: hashCanvas(bodyTex.g.canvas), head: hashCanvas(headTex.g.canvas), size: TEX * TEX * 4 };
     for (const key of skins.LEG_KEYS) out['leg_' + key] = hashCanvas(legTexes[key].g.canvas);
     out.tail = hashCanvas(tailTex.g.canvas);
     // Flat aliases so an old baseline can still be compared field by field.
@@ -3456,7 +3845,7 @@ return {
   // The skin currently worn, as a plain object the editor can read.
   currentSkin() {
     if (!currentSkin) return null;
-    const out = {};
+    const out: Record<string, any> = {};
     for (const k of ['id', 'name', 'fur', 'patch', 'line', 'eye', 'whisker', 'whiskerOut',
       'stripe', 'inner', 'tail', 'patchA', 'patchB', 'runeBase', 'runeInk', 'runeGlow',
       'ink', 'browInk', 'shade', 'stern']) {
@@ -3481,7 +3870,7 @@ return {
       if (!Number.isFinite(v)) continue;
       P[k] = clamp(v, lo, hi);
       const el = document.getElementById('sh-' + k);
-      if (el) el.value = P[k];
+      if (el) (el as HTMLInputElement).value = String(P[k]);
     }
     applyShape();
     return this.shape();
@@ -3489,7 +3878,7 @@ return {
   // 重置体型到默认值（编辑器「恢复默认」按钮）
   resetShape() {
     for (const [k, , , , d] of SHAPE) P[k] = d;
-    for (const [k, , , , d] of SHAPE) { const el = document.getElementById('sh-' + k); if (el) el.value = d; }
+    for (const [k, , , , d] of SHAPE) { const el = document.getElementById('sh-' + k); if (el) (el as HTMLInputElement).value = String(d); }
     applyShape();
     return this.shape();
   },
@@ -3503,18 +3892,60 @@ return {
       for (const code of shownKeys) { keyUp(code); downAt.delete(code); }
       shownKeys = new Set();
       const t = performance.now(), n = buttonSet ? buttonSet.size : 0;
-      if (n !== buttonsDown) { wake(t); S.lastMouse = t; S.mouseDown = n > 0; buttonsDown = n; buttonsAt = n > 0 ? t : 0; }
+      if (n !== buttonsDown) { wake(t); S.lastMouse = t; S.userAt = t; S.mouseDown = n > 0; buttonsDown = n; buttonsAt = n > 0 ? t : 0; }
       return;
     }
     for (const code of shownKeys) if (!keySet.has(code)) { keyUp(code); downAt.delete(code); }
     for (const code of keySet) if (!shownKeys.has(code)) { keyDown(code); downAt.set(code, performance.now()); }
     shownKeys = new Set(keySet);
     const t = performance.now(), n = buttonSet.size;
-    if (n !== buttonsDown) { wake(t); S.lastMouse = t; S.mouseDown = n > 0; buttonsDown = n; buttonsAt = n > 0 ? t : 0; }
+    if (n !== buttonsDown) { wake(t); S.lastMouse = t; S.userAt = t; S.mouseDown = n > 0; buttonsDown = n; buttonsAt = n > 0 ? t : 0; }
   },
   tap(side) {
     if (!followKeys) { plainTap(side); return; }
     const at = performance.now(); setTimeout(() => { if (!dead && lastStrikeAt < at && !S.down.size && !shownKeys.size) plainTap(side); }, 45);
+  },
+  // ---------- AI 编程伴侣 ----------
+  //
+  // Claude Code 的状态由后端推过来（规格见 docs/agent-companion.md §6），
+  // 猫自己决定怎么演。六个状态：
+  //   working  —— 爪子敲键盘（复用现成的按键动画），眼睛看着键盘
+  //   thinking —— 眼睛往上看，尾巴慢摇
+  //   waiting  —— 抬头看屏幕中间（看你）
+  //   error    —— 炸毛 + 抖一下
+  //   done     —— 摇尾巴 + 开心（复用现成的 happy 状态）
+  //   idle     —— 回到平时的样子
+  //
+  // ⚠ 这是**可选**接口：网页版（app.js）不调它。所以它必须自成一体 ——
+  //   不改别的公开方法，也不要求外部先调什么。
+  setAgentState(state, activity) {
+    const s = (state === 'working' || state === 'thinking' || state === 'waiting'
+      || state === 'error' || state === 'done') ? state : 'idle';
+    const t = performance.now();
+    S.agent = s;
+    S.agentActivity = s === 'working' ? String(activity || '') : '';
+    // 上一次的「开心」是我们自己给的（done 演的）→ 换状态就收回来，
+    // 不然干活的时候猫还眯着眼（happy 会把眼皮合上）。
+    // 用户正在撸猫时不动它 —— 那是用户自己的开心。
+    if (s !== 'done' && S.agentHappy && !S.pet) { S.agentHappy = false; S.happyUntil = Math.min(S.happyUntil, t); }
+    // 不在敲键盘了 → 假敲按着的键松开，别让键帽一直沉在那儿。
+    if (s !== 'working') releaseAgentKeys();
+    if (s === 'working') {
+      // 下一下「假装敲键盘」马上就来，别让用户等半秒才看到反应。
+      S.agentNextTap = 0;
+    }
+    if (s === 'error' || s === 'done') {
+      // 用户正在操作 → 先存着，等用户停手了再演（见帧里的 userBusy 段）。
+      if (S.agentYield) S.agentDefer = s; else { agentOneShot(s, t); S.agentDefer = null; }
+    } else if (s !== 'done') S.agentDefer = null;
+    if (s === 'idle') {
+      // 回到平时的样子：把「假装在干活」留下的痕迹收干净。
+      // 只有最后一下是我们自己敲的才清 lastKey —— 用户真敲的字不能被抹掉。
+      if (S.agentTapAt && S.lastKey === S.agentTapAt) S.lastKey = -1e9;
+      S.agentTapAt = -1e9;
+      S.agentRuffle = 0;
+    }
+    ensureRunning();
   },
   setOptions(o) {
     if ('showKeyboard' in o) board.visible = !!o.showKeyboard;
@@ -3567,7 +3998,7 @@ return {
     const t = performance.now();
     if (!on) { S.secret = null; return; }
     if (!S.secret) S.secret = { dir: dir >= 0 ? 1 : -1, lastInput: t, nextPeek: t, peekUntil: 0, peeked: false, jumpAt: 0 };
-    else { S.secret.dir = dir >= 0 ? 1 : -1; S.secret.lastInput = t; S.secret.peekUntil = 0; }
+    else { S.secret!.dir = dir >= 0 ? 1 : -1; S.secret.lastInput = t; S.secret.peekUntil = 0; }
     wake(t);
   },
   // 保密模式下用户又敲了一下键：立刻停止偷看、重新装作没看见。
@@ -3599,10 +4030,41 @@ return {
     const w = stageEl.clientWidth || 420, h = stageEl.clientHeight || 360;
     return { x: (v.x * 0.5 + 0.5) * w, y: (-0.5 * v.y + 0.5) * h };
   },
+  // 光标附近有没有东西（猫 / 键盘 / 鼠标）—— 给鼠标穿透裁决用，轻量版，见 hitNearAny。
+  // 传的是 canvas 视口坐标（跟 hitCat / hitProps 一样）。radius 是缓冲圈的半径（像素）。
+  hitNear(clientX: number, clientY: number, radius = 10) { return hitNearAny(clientX, clientY, radius); },
+  // 头部在**画布里的外接矩形**（stage 内的像素）—— 漫画式思考气泡要贴着脑袋冒出来，
+  // 而气泡是 DOM 元素，得知道脑袋此刻在屏幕上的哪一块（猫会呼吸、转头、歪头）。
+  // 拿不到时返回 null。
+  //
+  // ⚠️ 不能拿世界坐标的包围盒（Box3）去投影：耳朵是斜的，子网格的包围盒转过之后
+  //   世界包围盒比真实轮廓大一大圈，投影出来的「头顶」能比真的高出 40 多像素 ——
+  //   气泡就整朵飘到窗口外面去了。所以这里老老实实投影顶点（每个网格最多取 1500 个）。
+  headScreenBox() {
+    const w = stageEl.clientWidth || 420, h = stageEl.clientHeight || 360;
+    try {
+      head.updateMatrixWorld(true);
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const v = new THREE.Vector3();
+      head.traverse(o => {
+        const pos = (o as THREE.Mesh).geometry && (o as THREE.Mesh).geometry.attributes
+          && (o as THREE.Mesh).geometry.attributes.position;
+        if (!pos || !hitIsVisible(o)) return;
+        const step = Math.max(1, Math.floor(pos.count / 1500));
+        for (let i = 0; i < pos.count; i += step) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld).project(camera);
+          const sx = (v.x * 0.5 + 0.5) * w, sy = (-v.y * 0.5 + 0.5) * h;
+          if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+        }
+      });
+      if (!isFinite(x0)) return null;
+      return { left: x0, top: y0, right: x1, bottom: y1, width: w, height: h };
+    } catch (_) { return null; }
+  },
   // 调试用：当前头部的实际转角与眼球注视点。
   debugTurn() { return S.turn; },
   debugGaze() { return S.gazeX; },
-  debugTarget() { const s = S.secret ? secretBehavior(performance.now()) : null; return s ? secretTurn(s, S.secret.dir) : null; },
+  debugTarget() { const s = S.secret ? secretBehavior(performance.now()) : null; return s ? secretTurn(s, S.secret!.dir) : null; },
   debugSecret() { const g = S.secret; if (!g) return null; const t = performance.now(); return { dir: g.dir, idle: Math.round(t - g.lastInput), peekUntil: Math.round(g.peekUntil - t), nextPeek: Math.round(g.nextPeek - t), peeked: g.peeked, lastTurnT: S.lastTurnT, lastSecret: S.lastSecret, lid: +S.lid.toFixed(2), blinkLeft: Math.round(S.blinkUntil - t), sleepAt: S.sleepAt, dt: Math.round(1000 / 60) }; },
   // 降频状态诊断：当前档位、各判据的剩余时间
   debugTail() { return { tailDown: +(S.tailDown || 0).toFixed(3), tailWag: +(S.tailWag || 0).toFixed(3), tailPos: +tailPos.toFixed(4), tailVel: +tailVel.toFixed(4), sleeping: sleeping(performance.now()) }; },
@@ -3619,6 +4081,15 @@ return {
   debugTailTip() { const p = tailCurve.getPoint(1); return { x: +p.x.toFixed(3), y: +p.y.toFixed(3), z: +p.z.toFixed(3) }; },
   // 抑制/恢复空闲甩尾（测试用）：把两种运动分开量
   debugSuppressIdle(on) { tailIdleSuppressed = !!on; if (on) { tailFlingPhase = 0; tailFlingUntil = 0; } return tailIdleSuppressed; },
+  // 自测用：AI 编程伴侣这一摊的内部状态（试用页 / 桩测试拿它做断言）。
+  debugAgent() {
+    const t = performance.now();
+    return {
+      agent: S.agent, activity: S.agentActivity, keys: [...S.agentKeys], down: [...S.down.keys()],
+      yield: S.agentYield, defer: S.agentDefer, ruffle: S.agentRuffle, sinceUser: Math.round(t - S.userAt),
+      nextTapIn: Math.round(S.agentNextTap - t)
+    };
+  },
   debugThrottle() { const t = performance.now(); return { fps: targetFps(t), busy: isBusy(t), sinceInput: Math.round(t - S.lastInput), sinceCursor: Math.round(t - S.cursorActiveAt), sinceKey: Math.round(t - S.lastKey), act: S.act, chips: S.chips.length, pet: !!S.pet, demo, secret: !!S.secret, dragging: !!S.dragging, fwd: +S.fwd.toFixed(3) }; },
   // 只读调试口：看手边那只鼠标当前的偏移与躁动状态。
   // 和 debugThrottle 一样是「只读不改」，方便验证「允许鼠标躁动」的行为。
@@ -3653,14 +4124,15 @@ return {
   // 若每次都刷新 cursorActiveAt，猫就会一直卡在 60fps，降频形同虚设。
   // 所以只有屏幕位移超过阈值才认为「光标真的在动」。
   // 阈值取 3px：小于这个距离的移动肉眼几乎看不出，猫转头也没必要跟上。
-  mouseMoved(screenX, screenY) {
+  // 坐标可缺省：没有坐标时（演示窗口那种本地 mousemove）只当作「动过」处理。
+  mouseMoved(screenX?: number, screenY?: number) {
     const t = performance.now();
     if (S.sleepAt) wake(t);
     S.lastMouse = t;
 
     // 抖动过滤：位移太小就只当作「没有动」。
-    if (Number.isFinite(screenX) && Number.isFinite(screenY)) {
-      if (S.lastMouseX != null) {
+    if (screenX != null && screenY != null && Number.isFinite(screenX) && Number.isFinite(screenY)) {
+      if (S.lastMouseX != null && S.lastMouseY != null) {
         const dx = screenX - S.lastMouseX, dy = screenY - S.lastMouseY;
         if (dx * dx + dy * dy < CURSOR_JITTER_PX * CURSOR_JITTER_PX) {
           // 只是微抖：把渲染循环唤醒（保证猫在动），但不刷新 cursorActiveAt。
@@ -3680,6 +4152,7 @@ return {
         S.pushZ = clamp(S.pushZ + dy * 0.0016, -0.04, 0.04);
         // 记录「移动时刻」和「移动速度」—— 躁动由这两个量驱动。
         noteMouseMove(t, dx, dy);
+        S.userAt = t;    // 用户在动鼠标（AI 伴侣的表演要让位）
       }
       S.lastMouseX = screenX;
       S.lastMouseY = screenY;
@@ -3687,6 +4160,7 @@ return {
     } else {
       // 没有坐标（网页版或旧调用方）：只能按「有移动事件」处理。
       S.cursorActiveAt = t;
+      S.userAt = t;
     }
 
     ensureRunning();
@@ -3701,4 +4175,8 @@ return {
   fastForwardToSleep() { S.sleepAt = performance.now(); S.lastKey = S.lastMouse = -1e9; },
   destroy() { dead = true; clearInterval(letGo); cancelAnimationFrame(raf); offs.forEach(f => f()); S.chips.forEach(c => c.el.remove()); zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },
 };
-};
+}
+
+/** createCat 返回的那一整包接口（方法名从实现里推出来，不手抄）。 */
+// （createCat 拿不到 WebGL 时会返回 null，所以去掉 null —— 调用方先判空再用。）
+export type CatApi = NonNullable<ReturnType<typeof createCat>>;
