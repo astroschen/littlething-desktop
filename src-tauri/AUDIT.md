@@ -246,7 +246,7 @@
 
 - **路径**：`config::config_file(app)` = `app.path().app_data_dir()` / `pet-config.json`（**config.rs:84-92**）。
   取不到 app_data_dir 时降级到 `std::env::temp_dir().join("littlething-cat-desktop")`（config.rs:87）。
-  Windows 上通常是 `%APPDATA%\com.workbuddy.littlething.cat\pet-config.json`。
+  Windows 上通常是 `%APPDATA%\com.littlething.cat\pet-config.json`。
 - **格式**：JSON，`serde_json::to_string_pretty`（**config.rs:136**），字段名 camelCase
   （`#[serde(rename_all = "camelCase")]`，**config.rs:7、14**）。
 - **字段**（`Config` 结构体，**config.rs:15-38**，共 21 个）+ 默认值（**config.rs:40-67**）：

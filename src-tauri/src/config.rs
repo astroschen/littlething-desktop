@@ -126,6 +126,42 @@ pub fn skins_file(app: &AppHandle) -> PathBuf {
     data_dir(app).join("custom-skins.json")
 }
 
+/// 老版本的数据目录名（跟新目录平级）。
+///
+/// v1.0.5 ~ v1.0.9 用的标识符是 `com.workbuddy.littlething.cat`。
+/// 标识符就是数据目录的名字，换了它目录也跟着换 ——
+/// 老用户的设置和自定义皮肤在这里找，找到就搬到新目录。
+const LEGACY_IDENTIFIER_DIRS: [&str; 1] = ["com.workbuddy.littlething.cat"];
+
+/// 老版本的数据目录，按优先级：先换标识符之前的那个，再是 Electron 时代的 `*-cat-desktop`。
+fn legacy_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Some(root) = data_dir(app).parent().map(|p| p.to_path_buf()) else {
+        return out;
+    };
+    for name in LEGACY_IDENTIFIER_DIRS {
+        let dir = root.join(name);
+        if dir.is_dir() {
+            out.push(dir);
+        }
+    }
+    let current_name = data_dir(app)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == current_name || !name.ends_with("-cat-desktop") {
+                continue;
+            }
+            out.push(entry.path());
+        }
+    }
+    out
+}
+
 pub fn load_config(app: &AppHandle) -> Config {
     let path = config_file(app);
     if let Ok(text) = fs::read_to_string(&path) {
@@ -133,26 +169,13 @@ pub fn load_config(app: &AppHandle) -> Config {
             return cfg;
         }
     }
-    // Migrate from legacy *-cat-desktop folder if present
-    if let Some(root) = data_dir(app).parent() {
-        let current_name = data_dir(app)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == current_name || !name.ends_with("-cat-desktop") {
-                    continue;
-                }
-                let legacy = entry.path().join("pet-config.json");
-                if let Ok(text) = fs::read_to_string(&legacy) {
-                    if let Some(cfg) = parse_config(&text) {
-                        save_config(app, &cfg);
-                        return cfg;
-                    }
-                }
+    // 新目录里没有能用的配置 —— 去老目录找（换标识符之前的、Electron 时代的），
+    // 找到就按新格式存一份到新目录。
+    for legacy in legacy_dirs(app) {
+        if let Ok(text) = fs::read_to_string(legacy.join("pet-config.json")) {
+            if let Some(cfg) = parse_config(&text) {
+                save_config(app, &cfg);
+                return cfg;
             }
         }
     }
@@ -181,7 +204,19 @@ pub fn save_config(app: &AppHandle, cfg: &Config) {
 }
 
 pub fn read_skins(app: &AppHandle) -> String {
-    fs::read_to_string(skins_file(app)).unwrap_or_default()
+    if let Ok(text) = fs::read_to_string(skins_file(app)) {
+        return text;
+    }
+    // 新目录里还没有皮肤文件：老目录里有就搬过来（只搬一次）。
+    for legacy in legacy_dirs(app) {
+        if let Ok(text) = fs::read_to_string(legacy.join("custom-skins.json")) {
+            if !text.trim().is_empty() {
+                write_skins(app, &text);
+            }
+            return text;
+        }
+    }
+    String::new()
 }
 
 pub fn write_skins(app: &AppHandle, text: &str) -> bool {

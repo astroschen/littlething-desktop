@@ -1023,8 +1023,10 @@ fn apply_login_item(enabled: bool) {
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {
-            let plist = std::path::PathBuf::from(home)
-                .join("Library/LaunchAgents/com.workbuddy.littlething.cat.plist");
+            let agents = std::path::PathBuf::from(home).join("Library/LaunchAgents");
+            // v1.0.5 ~ v1.0.9 用的旧 label —— 留着的话登录时它会跟新的各拉起一次。
+            let _ = std::fs::remove_file(agents.join("com.workbuddy.littlething.cat.plist"));
+            let plist = agents.join("com.littlething.cat.plist");
             if enabled {
                 if let Ok(exe) = std::env::current_exe() {
                     let content = format!(
@@ -1032,7 +1034,7 @@ fn apply_login_item(enabled: bool) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.workbuddy.littlething.cat</string>
+  <key>Label</key><string>com.littlething.cat</string>
   <key>ProgramArguments</key><array><string>{}</string></array>
   <key>RunAtLoad</key><true/>
 </dict>

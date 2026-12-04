@@ -39,10 +39,10 @@ use tauri::{AppHandle, Emitter, Manager};
 ///    而 app 侧和 hook 侧必须算出**同一个**目录，
 ///    否则 hook 永远找不到 `agent-ipc.json`。
 ///    所以这里照抄 tauri 的规则（`dirs::data_dir()` + identifier）：
-///      Windows → %APPDATA%\com.workbuddy.littlething.cat
-///      macOS   → ~/Library/Application Support/com.workbuddy.littlething.cat
-///      Linux   → ~/.local/share/com.workbuddy.littlething.cat
-const APP_IDENTIFIER: &str = "com.workbuddy.littlething.cat";
+///      Windows → %APPDATA%\com.littlething.cat
+///      macOS   → ~/Library/Application Support/com.littlething.cat
+///      Linux   → ~/.local/share/com.littlething.cat
+const APP_IDENTIFIER: &str = "com.littlething.cat";
 
 /// IPC 文件名（放在应用数据目录里）。
 const IPC_FILE: &str = "agent-ipc.json";
