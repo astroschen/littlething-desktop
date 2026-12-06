@@ -19,7 +19,15 @@
 </script>
 <style>
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
-  #stage { position: relative; width: 100%; height: 100%; touch-action: none; }
+  /* 舞台 = 猫的画面：**钉在窗口底部**、高度固定（360 × 整体缩放）。
+     窗口因为气泡留白（headroom）变高时，只有窗口的**顶边**往上走，
+     这块画面的位置和大小一个像素都不变 —— 相机取景也就一点不变。
+     ⚠️ 别改成 height:100%：那样窗口一高，猫就会被拉到中间去。 */
+  #stage {
+    position: fixed; left: 0; bottom: 0;
+    width: 100%; height: calc(360px * var(--scene-scale, 1));
+    touch-action: none;
+  }
   #stage canvas { display: block; width: 100%; height: 100%; }
 
   .chip {
@@ -94,7 +102,12 @@
 <link rel="stylesheet" href="./assets/agent-bubble-themes.css">
 </head>
 <body>
-  <div id="stage"><div class="agent-bubbles" id="agentBubbles"></div></div>
+  <!-- 猫的画面（钉在窗口底部，高度固定）。 -->
+  <div id="stage"></div>
+  <!-- AI 编程伴侣的气泡栈：**在舞台外面**、贴在舞台顶边往上长。
+       窗口不够高时 pet.ts 会把它的量出来的高度报给主进程（pet_headroom），
+       主进程把窗口往上撑高 —— 气泡再多也不会压到猫。 -->
+  <div class="agent-bubbles" id="agentBubbles"></div>
   <script type="module" src="./src/pet.ts"></script>
 </body>
 </html>

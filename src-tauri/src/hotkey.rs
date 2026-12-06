@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 pub const DEFAULT_OPEN_SETTINGS: &str = "Ctrl+Alt+S";
 /// 「显示 / 隐藏小猫」这个动作的默认快捷键。
 pub const DEFAULT_TOGGLE_PET: &str = "Ctrl+Alt+H";
+/// 「暂停监听并隐藏小猫」这个动作的默认快捷键（防反作弊）。
+pub const DEFAULT_TOGGLE_PAUSE: &str = "Ctrl+Alt+P";
 
 /// 一个快捷键。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,24 +78,28 @@ pub enum Action {
     OpenSettings,
     /// 显示 / 隐藏小猫。
     TogglePet,
+    /// 暂停 / 恢复「监听 + 显示」（防反作弊）。
+    TogglePause,
 }
 
-/// 当前生效的两个快捷键。
+/// 当前生效的三个快捷键。
 #[derive(Debug, Clone, Default)]
 pub struct HotkeySet {
     pub open_settings: Option<Hotkey>,
     pub toggle_pet: Option<Hotkey>,
+    pub toggle_pause: Option<Hotkey>,
 }
 
 impl HotkeySet {
-    /// 从配置里的两个字符串建出来。
+    /// 从配置里的三个字符串建出来。
     ///
-    /// ⚠️ 写坏了的那一个**只是它自己**退回默认（另一个照样生效）——
+    /// ⚠️ 写坏了的那一个**只是它自己**退回默认（另两个照样生效）——
     ///    跟 sanitize.rs 的护栏一个脾气：一个字段坏，不带倒别的字段。
-    pub fn from_config(open: &str, toggle: &str) -> Self {
+    pub fn from_config(open: &str, toggle: &str, pause: &str) -> Self {
         Self {
             open_settings: parse_or(open, DEFAULT_OPEN_SETTINGS),
             toggle_pet: parse_or(toggle, DEFAULT_TOGGLE_PET),
+            toggle_pause: parse_or(pause, DEFAULT_TOGGLE_PAUSE),
         }
     }
 }
@@ -146,7 +152,9 @@ impl Shared {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn any_enabled(&self) -> bool {
         let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        st.set.open_settings.is_some() || st.set.toggle_pet.is_some()
+        st.set.open_settings.is_some()
+            || st.set.toggle_pet.is_some()
+            || st.set.toggle_pause.is_some()
     }
 
     /// 输入线程用：判一次键。
@@ -187,6 +195,13 @@ impl Shared {
             .is_some_and(|h| h.matches(code, mods))
         {
             Some(Action::TogglePet)
+        } else if st
+            .set
+            .toggle_pause
+            .as_ref()
+            .is_some_and(|h| h.matches(code, mods))
+        {
+            Some(Action::TogglePause)
         } else {
             None
         };
@@ -546,6 +561,7 @@ mod tests {
         let set = HotkeySet {
             open_settings: Some(h("Ctrl+Alt+S")),
             toggle_pet: Some(h("Ctrl+Alt+H")),
+            toggle_pause: Some(h("Ctrl+Alt+P")),
         };
         let shared = Shared::new(set);
         let mods = Modifiers {
@@ -567,6 +583,10 @@ mod tests {
             Some(Action::OpenSettings)
         );
         assert_eq!(shared.match_key("KeyH", mods, true), Some(Action::TogglePet));
+        assert_eq!(
+            shared.match_key("KeyP", mods, true),
+            Some(Action::TogglePause)
+        );
         // 修饰键自己按下去不触发。
         assert_eq!(shared.match_key("ControlLeft", mods, true), None);
     }
@@ -584,6 +604,7 @@ mod tests {
         shared.replace(HotkeySet {
             open_settings: Some(h("Ctrl+Alt+S")),
             toggle_pet: None,
+            toggle_pause: None,
         });
         assert_eq!(
             shared.match_key("KeyS", mods, true),
@@ -593,9 +614,11 @@ mod tests {
 
     #[test]
     fn a_broken_value_only_hurts_itself() {
-        let set = HotkeySet::from_config("Ctrl+Alt+S", "乱写的");
+        let set = HotkeySet::from_config("Ctrl+Alt+S", "乱写的", "");
         assert!(set.open_settings.is_some());
         // 坏的那一个退回默认值，另一个不受影响。
         assert_eq!(set.toggle_pet.unwrap().key, "KeyH");
+        // 第三个是「明确禁用」—— 空串不该被当成写坏了。
+        assert!(set.toggle_pause.is_none());
     }
 }

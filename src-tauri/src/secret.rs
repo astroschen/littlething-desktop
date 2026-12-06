@@ -1,14 +1,18 @@
 use crate::input::get_cursor_pos;
 
+#[cfg(target_os = "linux")]
+#[path = "secret_linux.rs"]
+mod secret_linux;
+
 pub struct SecretProbeResult {
     pub is_password: bool,
     pub cursor_x: f64,
 }
 
 pub fn probe_password_field() -> Option<SecretProbeResult> {
-    let cursor_x = get_cursor_pos().map(|(x, _)| x).unwrap_or(0.0);
     #[cfg(target_os = "macos")]
     {
+        let cursor_x = get_cursor_pos().map(|(x, _)| x).unwrap_or(0.0);
         let is_pw = macos::is_focused_secure_field();
         return Some(SecretProbeResult {
             is_password: is_pw,
@@ -17,13 +21,27 @@ pub fn probe_password_field() -> Option<SecretProbeResult> {
     }
     #[cfg(target_os = "windows")]
     {
+        let cursor_x = get_cursor_pos().map(|(x, _)| x).unwrap_or(0.0);
         let is_pw = win32::is_focused_password_field();
         return Some(SecretProbeResult {
             is_password: is_pw,
             cursor_x,
         });
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // Linux：只有 X11 有办法（`secret_linux` 里说明了为什么 Wayland 只能返回 None）。
+    // `secret_linux::probe()` 自己用 `XQueryPointer` 也能给出指针位置，
+    // 但 `get_cursor_pos()` 优先 —— 它跟的是**正在跑的那个输入后端**（XRecord 或 evdev），
+    // 两边一致的时候用它，将来后端换实现也不用改这里。
+    #[cfg(target_os = "linux")]
+    {
+        let (is_pw, probe_x) = secret_linux::probe()?;
+        let cursor_x = get_cursor_pos().map(|(x, _)| x).unwrap_or(probe_x);
+        return Some(SecretProbeResult {
+            is_password: is_pw,
+            cursor_x,
+        });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }

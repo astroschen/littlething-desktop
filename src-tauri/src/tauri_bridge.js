@@ -147,6 +147,14 @@
     setIgnoreMouse: ignore => invoke('pet_ignore_mouse', { ignore: !!ignore }),
     drag: (dx, dy) => invoke('pet_drag', { dx, dy }),
     setDragging: on => invoke('pet_dragging', { on: !!on }),
+    // 窗口该不该显示 —— 主进程裁决（用户隐藏 / 暂停监听 / 全屏退让）。
+    onVisibility: cb => listen('pet:visibility', cb),
+    // 前台程序变了：是不是全屏、是不是游戏 / CAD、是不是带反作弊的游戏。
+    onPower: cb => listen('pet:power', cb),
+    // 气泡栈占了多高 → 让主进程把窗口往上加高（最多 240px），气泡走了再收回去。
+    setHeadroom: height => invoke('pet_headroom', { height: Number(height) || 0 }),
+    // MCP 触发的动作（happy / pet / angry / …）。
+    onAction: cb => listen('pet:action', cb),
     quit: () => invoke('pet_quit'),
     debug: message => invoke('pet_renderer_log', { message: String(message || '') }),
     // 启动自检（C2 冒烟测试）：kind = 'ready' | 'error'，不受 debug 开关影响。
@@ -194,8 +202,31 @@
     // ⚠ 这三个是「返回值本身就是答案」的调用，所以用 invokeForResult ——
     //   失败要把错误抛给设置页显示，不吞掉。
     agentStatus: () => invokeForResult('agent_status'),
-    agentInstallHook: () => invokeForResult('agent_install_hook'),
-    agentUninstallHook: () => invokeForResult('agent_uninstall_hook'),
+    agentInstallHook: target => invokeForResult('agent_install_hook', { target: target || null }),
+    agentUninstallHook: target => invokeForResult('agent_uninstall_hook', { target: target || null }),
+    // 「复制提示词」：把别的客户端（Cursor / Antigravity / Copilot）该怎么配写给 AI 看。
+    agentPromptForAi: lang => invokeForResult('agent_prompt_for_ai', { lang: lang || 'zh' }),
+    // 显示器列表（多显示器绑定用）。
+    getMonitors: () => invokeForResult('settings_monitors'),
+    // 现在是不是管理员身份、这台机器支不支持「管理员重启」。
+    getElevatedStatus: () => invokeForResult('settings_elevated_status'),
+    // 以管理员身份重启（Windows）；成功的话本进程会自己退出。
+    relaunchAdmin: () => invokeForResult('settings_relaunch_admin'),
+    // MCP 服务端：开着没有、地址是多少。
+    getMcpStatus: () => invokeForResult('settings_mcp_status'),
+    // macOS：重装一遍输入钩子（换了授权、或者接了 Karabiner 之后）。
+    reconnectInput: () => invoke('input_reconnect'),
+    // macOS：键盘监听的诊断信息（两种授权 + 见过的键盘类型）。
+    getInputDiagnostic: () => invokeForResult('input_diagnostic'),
+    // macOS：重置本 app 的「输入监控 / 辅助功能」授权。
+    resetInputPermissions: () => invokeForResult('input_reset_permissions'),
+    // macOS：进入 / 退出「按下你想改的那颗键」的学习模式。
+    learnModifier: on => invoke('input_learn_modifier', { on: !!on }),
+    // 刚才学到的那颗物理修饰键 + 它所在的键盘类型号。
+    getLearnedModifier: () => invokeForResult('input_learned'),
+    onLearnedModifier: cb => listen('input:learned', () => cb()),
+    // 把渲染进程实际用的语言报给主进程（设置页切到「跟随系统」时用）。
+    reportLanguage: lang => invoke('ui_report_language', { language: String(lang || '') }),
     // ---- 自动更新 ----
     //
     // ⚠️ 检查更新**只在用户点了按钮之后**才发生 ——
@@ -260,4 +291,15 @@
     close: () => invoke('menu_close'),
     onUiThemeChanged: cb => listen('ui:theme-changed', cb),
   };
+
+  // 「跟随系统」：渲染进程知道浏览器的语言，主进程不知道（它只能读环境变量，
+  // 在 macOS 上还经常是错的）。所以每个窗口启动时都报一次 ——
+  // 托盘和窗口标题才能用对语言。菜单窗口每次都建，所以一定有人报。
+  try {
+    if (cache.config && cache.config.language === 'auto') {
+      invoke('ui_report_language', { language: String(navigator.language || '') });
+    }
+  } catch (_) {
+    /* 报不上就用主进程自己猜的那个 */
+  }
 })();

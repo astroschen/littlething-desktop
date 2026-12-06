@@ -3,13 +3,17 @@
 mod agent;
 mod audio;
 mod config;
+mod elevate;
 mod hotkey;
 mod input;
+mod mac_remap;
+mod mcp;
+mod power;
 mod sanitize;
 mod secret;
 mod updater;
 
-use agent::{agent_install_hook, agent_status, agent_uninstall_hook};
+use agent::{agent_install_hook, agent_prompt_for_ai, agent_status, agent_uninstall_hook};
 use config::{
     debug_log, get_worn_skin, load_config, read_skins, save_config, tr, write_skins, Config,
     Position,
@@ -145,6 +149,14 @@ struct AppState {
     pet_hit_at: Mutex<Option<Instant>>,
     headphone_state: Mutex<audio::HeadphoneState>,
     menu: Mutex<MenuState>,
+    /// 「暂停监听并隐藏」（防反作弊）。
+    paused: AtomicBool,
+    /// 用户自己用快捷键 / 菜单把猫藏起来了。
+    user_hidden: AtomicBool,
+    /// 全屏退让：这一轮是我们把猫藏起来的。
+    yielded: AtomicBool,
+    /// 气泡留白：桌宠窗口比猫多出来的高度（逻辑像素；0 = 没有）。
+    pet_headroom: Mutex<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -157,15 +169,61 @@ struct MenuItem {
     action: Option<&'static str>,
 }
 
-fn context_menu_items(lang: &str) -> Vec<MenuItem> {
-    vec![
+fn context_menu_items(lang: &str, paused: bool) -> Vec<MenuItem> {
+    let mut items = vec![
         MenuItem { kind: "item", label: Some(tr(lang, "togglePet")), action: Some("toggle-pet") },
         MenuItem { kind: "item", label: Some(tr(lang, "settings")), action: Some("settings") },
         MenuItem { kind: "item", label: Some(tr(lang, "resetPosition")), action: Some("reset-position") },
         MenuItem { kind: "item", label: Some(tr(lang, "checkUpdate")), action: Some("check-update") },
         MenuItem { kind: "separator", label: None, action: None },
-        MenuItem { kind: "item", label: Some(tr(lang, "quit")), action: Some("quit") },
-    ]
+        MenuItem {
+            kind: "item",
+            label: Some(tr(lang, if paused { "resumeListening" } else { "pauseListening" })),
+            action: Some("toggle-pause"),
+        },
+    ];
+    // 只有 Windows 有「提权」这回事（UIPI：管理员窗口的输入普通进程收不到）。
+    #[cfg(target_os = "windows")]
+    items.push(MenuItem {
+        kind: "item",
+        label: Some(tr(lang, "relaunchAdmin")),
+        action: Some("relaunch-admin"),
+    });
+    items.push(MenuItem { kind: "item", label: Some(tr(lang, "quit")), action: Some("quit") });
+    items
+}
+
+/// 绑定的那块显示器（`primary` 或序号）；`free` / 认不出 = None。
+fn bound_monitor(app: &AppHandle, spec: &str) -> Option<tauri::Monitor> {
+    if spec.is_empty() || spec == "free" {
+        return None;
+    }
+    if spec == "primary" {
+        return app.primary_monitor().ok().flatten();
+    }
+    let idx: usize = spec.parse().ok()?;
+    sorted_monitors(app).get(idx).cloned()
+}
+
+/// 所有显示器，按（左上角 x、y）排序 —— 序号得稳定，不能靠系统返回的顺序。
+fn sorted_monitors(app: &AppHandle) -> Vec<tauri::Monitor> {
+    let mut list = app.available_monitors().unwrap_or_default();
+    list.sort_by_key(|m| (m.position().x, m.position().y));
+    list
+}
+
+/// 某块显示器工作区里的默认落点（右下角往里收 32px）。坐标是逻辑像素。
+fn position_on(mon: &tauri::Monitor, width: f64, height: f64) -> Position {
+    let area = mon.work_area();
+    let sf = mon.scale_factor();
+    let ax = area.position.x as f64 / sf;
+    let ay = area.position.y as f64 / sf;
+    let aw = area.size.width as f64 / sf;
+    let ah = area.size.height as f64 / sf;
+    Position {
+        x: ax + aw - width - 32.0,
+        y: ay + ah - height - 32.0,
+    }
 }
 
 fn pet_size(cfg: &Config) -> (f64, f64) {
@@ -177,42 +235,63 @@ fn pet_size(cfg: &Config) -> (f64, f64) {
 
 fn default_position(app: &AppHandle, width: f64, height: f64) -> Position {
     if let Ok(Some(mon)) = app.primary_monitor() {
+        return position_on(&mon, width, height);
+    }
+    Position { x: 800.0, y: 500.0 }
+}
+
+fn is_position_visible(app: &AppHandle, pos: &Position, width: f64, height: f64) -> bool {
+    is_position_on(app, None, pos, width, height)
+}
+
+/// 位置在不在某块显示器上（`only` = None 表示「任意一块」）。
+fn is_position_on(
+    app: &AppHandle,
+    only: Option<&tauri::Monitor>,
+    pos: &Position,
+    width: f64,
+    height: f64,
+) -> bool {
+    if !pos.x.is_finite() || !pos.y.is_finite() {
+        return false;
+    }
+    let min_visible = 80.0;
+    let on = |mon: &tauri::Monitor| {
         let area = mon.work_area();
         let sf = mon.scale_factor();
         let ax = area.position.x as f64 / sf;
         let ay = area.position.y as f64 / sf;
         let aw = area.size.width as f64 / sf;
         let ah = area.size.height as f64 / sf;
-        return Position {
-            x: ax + aw - width - 32.0,
-            y: ay + ah - height - 32.0,
-        };
+        let overlap_w = (pos.x + width).min(ax + aw) - pos.x.max(ax);
+        let overlap_h = (pos.y + height).min(ay + ah) - pos.y.max(ay);
+        overlap_w >= min_visible && overlap_h >= min_visible
+    };
+    match only {
+        Some(mon) => on(mon),
+        None => {
+            if let Ok(monitors) = app.available_monitors() {
+                monitors.iter().any(on)
+            } else {
+                true
+            }
+        }
     }
-    Position { x: 800.0, y: 500.0 }
-}
-
-fn is_position_visible(app: &AppHandle, pos: &Position, width: f64, height: f64) -> bool {
-    if !pos.x.is_finite() || !pos.y.is_finite() {
-        return false;
-    }
-    let min_visible = 80.0;
-    if let Ok(monitors) = app.available_monitors() {
-        return monitors.into_iter().any(|mon| {
-            let area = mon.work_area();
-            let sf = mon.scale_factor();
-            let ax = area.position.x as f64 / sf;
-            let ay = area.position.y as f64 / sf;
-            let aw = area.size.width as f64 / sf;
-            let ah = area.size.height as f64 / sf;
-            let overlap_w = (pos.x + width).min(ax + aw) - pos.x.max(ax);
-            let overlap_h = (pos.y + height).min(ay + ah) - pos.y.max(ay);
-            overlap_w >= min_visible && overlap_h >= min_visible
-        });
-    }
-    true
 }
 
 fn resolve_position(app: &AppHandle, cfg: &mut Config, width: f64, height: f64) -> Position {
+    // 绑了显示器：只认那块屏幕上的位置，不在那块屏幕上就落到它的默认位置。
+    if let Some(mon) = bound_monitor(app, &cfg.monitor) {
+        if let Some(ref saved) = cfg.position {
+            if is_position_on(app, Some(&mon), saved, width, height) {
+                return saved.clone();
+            }
+        }
+        let pos = position_on(&mon, width, height);
+        cfg.position = Some(pos.clone());
+        save_config(app, cfg);
+        return pos;
+    }
     if let Some(ref saved) = cfg.position {
         if is_position_visible(app, saved, width, height) {
             return saved.clone();
@@ -233,7 +312,8 @@ fn build_init_script(
     let skins = read_skins(app);
     let skin = get_worn_skin(app, &cfg.skin_id);
     let input_status = lock(&state.input).status();
-    let menu_items = context_menu_items(&cfg.language);
+    let paused = state.paused.load(Ordering::Relaxed);
+    let menu_items = context_menu_items(&cfg.language, paused);
     let headphone_state = lock(&state.headphone_state).clone();
 
     let cache = serde_json::json!({
@@ -245,6 +325,9 @@ fn build_init_script(
         "openPayload": open_payload,
         "windowLabel": window_label,
         "headphoneState": headphone_state,
+        "paused": paused,
+        // 设置页「以管理员身份重启」那一栏要知道自己现在是不是管理员。
+        "elevated": elevate::is_elevated(),
         // 应用版本号。设置页的「当前版本 x.y.z」要用 ——
         // 配置里没有这个字段，前端自己也不知道跑的是哪一版。
         "appVersion": app.package_info().version.to_string(),
@@ -253,8 +336,10 @@ fn build_init_script(
 }
 
 fn create_pet_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("pet") {
-        let _ = win.show();
+    if app.get_webview_window("pet").is_some() {
+        // 窗口已经在了：要不要显示由 refresh_pet_visibility 说了算
+        // （用户隐藏 / 暂停监听 / 全屏退让都可能让它保持隐藏）。
+        refresh_pet_visibility(app);
         return;
     }
     let state = app.state::<AppState>();
@@ -267,7 +352,9 @@ fn create_pet_window(app: &AppHandle) {
         let theme = if cfg.skin_ui == "doodle" { "doodle" } else { "glass" };
         (w, h, pos, cfg.always_on_top, theme)
     };
+    // 新建的窗口没有气泡留白（headroom = 0），所以窗口位置 = 猫画面的位置。
     *lock(&state.pet_logical_pos) = Some((pos.x, pos.y));
+    *lock(&state.pet_headroom) = 0.0;
     let init_js = build_init_script(app, "pet", None);
 
     let builder = WebviewWindowBuilder::new(app, "pet", WebviewUrl::App(format!("pet.html?theme={}", theme).into()))
@@ -292,9 +379,10 @@ fn create_pet_window(app: &AppHandle) {
                     let st = app_clone.state::<AppState>();
                     if !st.is_quitting.load(Ordering::Relaxed) {
                         api.prevent_close();
-                        if let Some(w) = app_clone.get_webview_window("pet") {
-                            let _ = w.hide();
-                        }
+                        // 被系统要求关闭（Alt+F4 之类）= 用户想把它收起来，
+                        // 跟托盘菜单的「显示 / 隐藏」走同一个开关。
+                        st.user_hidden.store(true, Ordering::Relaxed);
+                        refresh_pet_visibility(&app_clone);
                     }
                 }
                 // 几何缓存跟着窗口事件走：拖动 / 改大小 / 换到缩放比不同的屏幕
@@ -317,6 +405,9 @@ fn create_pet_window(app: &AppHandle) {
                 _ => {}
             }
         });
+        // 窗口建出来之后立刻按「该不该显示」摆一次
+        // （启动时就处于暂停 / 全屏退让的话，不能先闪一下再藏）。
+        refresh_pet_visibility(app);
     }
 }
 
@@ -778,7 +869,8 @@ fn show_context_menu(app: &AppHandle, screen_x: f64, screen_y: f64) {
     let _ = win.emit("ui:theme-changed", theme);
     debug_log_ts("menu: emitted theme");
     let lang = lock(&state.config).language.clone();
-    let _ = win.emit("menu:items", context_menu_items(&lang));
+    let paused = state.paused.load(Ordering::Relaxed);
+    let _ = win.emit("menu:items", context_menu_items(&lang, paused));
     debug_log_ts("menu: emitted items");
     let _ = win.set_position(tauri::LogicalPosition::new(x, y));
     debug_log_ts("menu: set_position");
@@ -968,6 +1060,12 @@ fn update_ignore_with_geometry(app: &AppHandle, geom: Option<PetGeometry>) {
     let Some(geom) = geom else {
         return;
     };
+    // 穿透锁定：整个窗口一律穿透，按住 Alt / Option 才临时接鼠标。
+    // 放在「拖动中」判断之后 —— 锁定时按住 Alt 拖走是允许的。
+    if lock(&state.config).click_through_lock && !power::alt_held() {
+        apply_ignore_mouse(app, &win, true);
+        return;
+    }
     let on_object = {
         let hit_now = state.pet_hit_now.load(Ordering::Relaxed);
         let at = *lock(&state.pet_hit_at);
@@ -977,47 +1075,20 @@ fn update_ignore_with_geometry(app: &AppHandle, geom: Option<PetGeometry>) {
     apply_ignore_mouse(app, &win, !(pet_hit_test(geom, cx, cy) && on_object));
 }
 
-fn apply_login_item(enabled: bool) {
+fn apply_login_item(app: &AppHandle, enabled: bool, admin: bool) {
+    // 只有 macOS 那一支用得上（它要 AppHandle 拿应用数据目录）。
+    let _ = app;
     if cfg!(debug_assertions) {
         return;
     }
     #[cfg(target_os = "windows")]
     {
-        use windows::core::PCWSTR;
-        use windows::Win32::System::Registry::{
-            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-            KEY_SET_VALUE, REG_SZ,
-        };
-        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
-            .encode_utf16()
-            .collect();
-        let name: Vec<u16> = "LittleThing\0".encode_utf16().collect();
-        unsafe {
-            let mut hkey = HKEY::default();
-            if RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_SET_VALUE,
-                &mut hkey,
-            )
-            .is_ok()
-            {
-                if enabled {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let val_str = format!("\"{}\"\0", exe.display());
-                        let val_u16: Vec<u16> = val_str.encode_utf16().collect();
-                        let bytes = std::slice::from_raw_parts(
-                            val_u16.as_ptr() as *const u8,
-                            val_u16.len() * 2,
-                        );
-                        let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
-                    }
-                } else {
-                    let _ = RegDeleteValueW(hkey, PCWSTR(name.as_ptr()));
-                }
-                let _ = RegCloseKey(hkey);
-            }
+        // Windows 上的登录项有两种：注册表 Run（普通权限）和计划任务（可带最高权限）。
+        // 「以管理员自启」要的是后者 —— 而建计划任务本身需要管理员权限，
+        // 所以普通运行时这一步会报 needsElevation：下次以管理员启动时再补上。
+        let exe = std::env::current_exe().unwrap_or_default();
+        if let Err(e) = elevate::set_autostart(enabled, admin, &exe) {
+            debug_log(&format!("autostart: {} (enabled={} admin={})", e, enabled, admin));
         }
     }
     #[cfg(target_os = "macos")]
@@ -1054,13 +1125,162 @@ fn apply_login_item(enabled: bool) {
     }
 }
 
+/// 把桌宠窗口摆到「猫画面的左上角 = (x, y)」的位置。
+///
+/// 窗口 = 猫的画面 + 上方给气泡留的高度（headroom）。
+/// 配置里记的 `position` 是**猫画面的左上角**（也就是没有气泡时的窗口位置），
+/// 这样气泡来了又走，猫都不会跟着上下跳。
+fn place_pet_window(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    headroom: f64,
+) {
+    let _ = win.set_size(tauri::LogicalSize::new(w, h + headroom));
+    let _ = win.set_position(tauri::LogicalPosition::new(x, y - headroom));
+    let state = app.state::<AppState>();
+    *lock(&state.pet_logical_pos) = Some((x, y - headroom));
+    let mut cfg = lock(&state.config);
+    cfg.position = Some(Position { x, y });
+    save_config(app, &cfg);
+}
+
+/// 猫现在该不该在屏幕上。
+///
+/// 三种「不在」的原因各自独立记着，只有三个都没占才显示：
+///   - `user_hidden`：用户自己按了隐藏（快捷键 / 菜单）
+///   - `paused`：暂停监听并隐藏（防反作弊）
+///   - `yielded`：全屏看视频 / 玩游戏，自动退让
+fn refresh_pet_visibility(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let paused = state.paused.load(Ordering::Relaxed);
+    let yielded = state.yielded.load(Ordering::Relaxed);
+    let want = !state.user_hidden.load(Ordering::Relaxed) && !paused && !yielded;
+    if let Some(win) = app.get_webview_window("pet") {
+        if want {
+            let _ = win.show();
+        } else {
+            let _ = win.hide();
+        }
+    } else if want {
+        // 桌宠窗口没了才需要重建 —— 建窗口不能放在 UI 线程上（wry#583）。
+        let app = app.clone();
+        build_window_off_ui_thread(move || create_pet_window(&app));
+    }
+    let _ = app.emit(
+        "pet:visibility",
+        serde_json::json!({ "visible": want, "paused": paused, "yielded": yielded }),
+    );
+}
+
+/// 「暂停监听并隐藏」（防反作弊）。
+///
+/// 真暂停要**把钩子摘掉**：反作弊扫的是「有没有别的进程在挂键盘 / 鼠标钩子」，
+/// 只是不处理事件是不够的。所以这里按 (false, false) 重装一次 ——
+/// 全局键鼠都摘掉，只留快捷键那一路（否则就没法恢复了）。
+///
+/// 摘掉之后猫自然不会跟着动，再叠上「隐藏」，屏幕上什么都不留。
+pub fn set_paused(app: &AppHandle, paused: bool) {
+    let state = app.state::<AppState>();
+    if state.paused.swap(paused, Ordering::Relaxed) == paused {
+        return;
+    }
+    let (want_keys, want_mouse) = {
+        let cfg = lock(&state.config);
+        (cfg.global_keys, cfg.global_mouse)
+    };
+    {
+        let mut ctrl = lock(&state.input);
+        if paused {
+            ctrl.start(app.clone(), false, false);
+        } else {
+            ctrl.start(app.clone(), want_keys, want_mouse);
+        }
+    }
+    refresh_pet_visibility(app);
+    debug_log(&format!("paused: {}", paused));
+}
+
+/// 快捷键 / 菜单：暂停监听并隐藏 ↔ 恢复。
+fn toggle_pause(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let paused = state.paused.load(Ordering::Relaxed);
+    if paused {
+        // 恢复时顺手把「用户隐藏」也清掉 —— 否则按了没反应，
+        // 用户会以为快捷键坏了。
+        state.user_hidden.store(false, Ordering::Relaxed);
+    }
+    set_paused(app, !paused);
+}
+
+/// 全屏退让（power.rs 的 1Hz 线程调）。
+fn set_yielded(app: &AppHandle, yielded: bool) {
+    let state = app.state::<AppState>();
+    if state.yielded.swap(yielded, Ordering::Relaxed) == yielded {
+        return;
+    }
+    refresh_pet_visibility(app);
+}
+
+fn power_targets(app: &AppHandle) -> power::Targets {
+    let state = app.state::<AppState>();
+    let cfg = lock(&state.config);
+    power::Targets {
+        fullscreen_yield: cfg.fullscreen_yield,
+        pause_on_anticheat: cfg.pause_on_anticheat,
+    }
+}
+
+/// 三个有标题的窗口跟着配置里的语言走。
+fn refresh_titles(app: &AppHandle) {
+    let lang = lock(&app.state::<AppState>().config).language.clone();
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.set_title(tr(&lang, "settingsTitle"));
+    }
+    if let Some(win) = app.get_webview_window("demo") {
+        let _ = win.set_title(tr(&lang, "demoTitle"));
+    }
+    if let Some(win) = app.get_webview_window("skin-editor") {
+        let _ = win.set_title(tr(&lang, "skinEditorTitle"));
+    }
+}
+
+/// 托盘图标只能在 UI 线程上建 —— 语言变了要重建成新的 tooltip。
+fn rebuild_tray(app: &AppHandle) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = app2.remove_tray_by_id(TRAY_ID);
+        let lang = lock(&app2.state::<AppState>().config).language.clone();
+        create_tray(&app2, &lang);
+    });
+}
+
+/// 这次保存里**明确给了**的窗口位置（没给 / 给坏了都是 None）。
+///
+/// 设置页的表单里没有「位置」这一项，所以正常保存不会带它；
+/// 带它的只有 MCP 之类的外部调用方 —— 它们给了就应当生效。
+fn explicit_position(patch: &serde_json::Value) -> Option<(f64, f64)> {
+    let pos = patch.get("position")?;
+    let x = pos.get("x")?.as_f64()?;
+    let y = pos.get("y")?.as_f64()?;
+    if x.is_finite() && y.is_finite() {
+        Some((x, y))
+    } else {
+        None
+    }
+}
+
 fn apply_config(app: &AppHandle, next: serde_json::Value) {
     let state = app.state::<AppState>();
-    let (cfg, hook_changed, want_keys, want_mouse, secret_enabled, keys_enabled) = {
+    let (cfg, hook_changed, want_keys, want_mouse, secret_enabled, keys_enabled, monitor_changed) = {
         let mut cfg = lock(&state.config);
         let was_keys = cfg.global_keys;
         let was_mouse = cfg.global_mouse;
         let was_secret = cfg.secret_mode;
+        let was_monitor = cfg.monitor.clone();
 
         // ⚠️ 合并之后**再**过一遍护栏：补丁里的坏字段只坏它自己，
         //    不会把没改的字段一起带走（旧实现是 `from_value::<Config>`，
@@ -1075,6 +1295,7 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
             cfg.global_mouse,
             !was_secret && cfg.secret_mode,
             !was_keys && cfg.global_keys,
+            was_monitor != cfg.monitor,
         )
     };
 
@@ -1097,7 +1318,26 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
         ctrl.set_hotkeys(hotkey::HotkeySet::from_config(
             &cfg.hotkey_open_settings,
             &cfg.hotkey_toggle_pet,
+            &cfg.hotkey_toggle_pause,
         ));
+        // macOS：修饰键重映射规则（别的平台没有这一路）。
+        #[cfg(target_os = "macos")]
+        ctrl.set_remap(cfg.mac_remap.clone());
+    }
+
+    // MCP 服务端：开关变了才动它。
+    // ⚠️ `stop()` 之后旧 listener 不会立刻放掉，所以只在这一处切换，不做「关了马上又开」。
+    {
+        let want = cfg.mcp_enabled;
+        if want != mcp::is_running() {
+            if want {
+                if let Err(e) = mcp::start(app.clone()) {
+                    debug_log(&e);
+                }
+            } else {
+                mcp::stop();
+            }
+        }
     }
 
     if hook_changed {
@@ -1120,19 +1360,13 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
         );
     }
 
-    apply_login_item(cfg.auto_launch);
-
-    if let Some(win) = app.get_webview_window("settings") {
-        let _ = win.set_title(tr(&cfg.language, "settingsTitle"));
-    }
-    if let Some(win) = app.get_webview_window("demo") {
-        let _ = win.set_title(tr(&cfg.language, "demoTitle"));
-    }
-    if let Some(win) = app.get_webview_window("skin-editor") {
-        let _ = win.set_title(tr(&cfg.language, "skinEditorTitle"));
-    }
+    apply_login_item(app, cfg.auto_launch, cfg.autostart_admin);
+    refresh_titles(app);
+    rebuild_tray(app);
     if let Some(win) = app.get_webview_window("pet") {
         let (w, h) = pet_size(&cfg);
+        // 窗口上方的气泡留白（逻辑像素）。窗口高度 = 猫的画面 + 这段留白。
+        let headroom = *lock(&state.pet_headroom);
         // 窗口变大时**以中心为锚点**长出去，位置跟着挪。
         //
         // 不挪的话，滑杆一动猫就朝右下角跑一大截 ——
@@ -1146,22 +1380,28 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
         let mut anchored = None;
         if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
             let cur_w = size.width as f64 / sf;
-            let cur_h = size.height as f64 / sf;
+            // ⚠️ 这里的 y 是**猫画面**的左上角 —— 窗口比它高出一个 headroom。
+            let cur_stage_h = size.height as f64 / sf - headroom;
             let nx = pos.x as f64 / sf + (cur_w - w) / 2.0;
-            let ny = pos.y as f64 / sf + (cur_h - h) / 2.0;
+            let ny = pos.y as f64 / sf + headroom + (cur_stage_h - h) / 2.0;
             anchored = Some((nx, ny));
         }
-        let _ = win.set_size(tauri::LogicalSize::new(w, h));
-        if let Some((nx, ny)) = anchored {
-            let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
-            // 位置变了要记回配置，否则下次启动窗口又回到老地方（猫会跳一下）。
-            {
-                let mut cfg2 = lock(&state.config);
-                cfg2.position = Some(Position { x: nx, y: ny });
-                save_config(app, &cfg2);
+        // 换了绑定的显示器 → 不做中心锚定，直接落到那块屏幕的默认位置。
+        // 这次保存里**明确给了**位置的话，以它为准 —— MCP / 脚本会以为「给了就生效」。
+        let explicit = explicit_position(&next);
+        let (nx, ny) = match (monitor_changed, bound_monitor(app, &cfg.monitor)) {
+            // 绑到某块屏幕 → 那块屏幕说了算。
+            (true, Some(mon)) => {
+                let p = position_on(&mon, w, h);
+                (p.x, p.y)
             }
-            *lock(&state.pet_logical_pos) = Some((nx, ny));
-        }
+            (_, _) if explicit.is_some() => explicit.unwrap_or((0.0, 0.0)),
+            _ => anchored.unwrap_or_else(|| {
+                let p = default_position(app, w, h);
+                (p.x, p.y)
+            }),
+        };
+        place_pet_window(app, &win, nx, ny, w, h, headroom);
         let _ = win.set_always_on_top(cfg.always_on_top);
         let skin = get_worn_skin(app, &cfg.skin_id);
         let _ = app.emit("pet:skin-cache", skin);
@@ -1170,33 +1410,35 @@ fn apply_config(app: &AppHandle, next: serde_json::Value) {
 }
 
 fn toggle_pet(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("pet") {
-        if win.is_visible().unwrap_or(true) {
-            let _ = win.hide();
-        } else {
-            let _ = win.show();
-        }
-    } else {
-        // 桌宠窗口没了才需要重建 —— 建窗口不能放在 UI 线程上（wry#583）。
-        let app = app.clone();
-        build_window_off_ui_thread(move || create_pet_window(&app));
+    let state = app.state::<AppState>();
+    let paused = state.paused.load(Ordering::Relaxed);
+    let yielded = state.yielded.load(Ordering::Relaxed);
+    if paused {
+        // 暂停时按「显示 / 隐藏」= 恢复（不然按了没反应）。
+        state.user_hidden.store(false, Ordering::Relaxed);
+        set_paused(app, false);
+        return;
     }
+    let visible = !state.user_hidden.load(Ordering::Relaxed) && !yielded;
+    state.user_hidden.store(visible, Ordering::Relaxed);
+    refresh_pet_visibility(app);
 }
 
 fn bring_pet_on_screen(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let (_w, _h, pos) = {
-        let mut cfg = lock(&state.config);
+    let (w, h, pos, headroom) = {
+        let cfg = lock(&state.config);
         let (w, h) = pet_size(&cfg);
-        let pos = default_position(app, w, h);
-        cfg.position = Some(pos.clone());
-        save_config(app, &cfg);
-        (w, h, pos)
+        let pos = match bound_monitor(app, &cfg.monitor) {
+            Some(mon) => position_on(&mon, w, h),
+            None => default_position(app, w, h),
+        };
+        (w, h, pos, *lock(&state.pet_headroom))
     };
-    *lock(&state.pet_logical_pos) = Some((pos.x, pos.y));
+    state.user_hidden.store(false, Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("pet") {
-        let _ = win.set_position(tauri::LogicalPosition::new(pos.x, pos.y));
-        let _ = win.show();
+        place_pet_window(app, &win, pos.x, pos.y, w, h, headroom);
+        refresh_pet_visibility(app);
     } else {
         // 同上：重建窗口不能放在 UI 线程上（wry#583）。
         let app = app.clone();
@@ -1234,7 +1476,9 @@ fn pet_show_context_menu(app: AppHandle, x: f64, y: f64) {
 #[tauri::command]
 fn pet_ignore_mouse(app: AppHandle, ignore: bool) {
     if let Some(win) = app.get_webview_window("pet") {
-        if !ignore {
+        // 穿透锁定期间，「别穿透」这个请求直接作废 —— 锁定的意义就是什么都不接。
+        let locked = lock(&app.state::<AppState>().config).click_through_lock;
+        if !ignore && !locked {
             apply_ignore_mouse(&app, &win, false);
         } else {
             update_ignore_from_cursor(&app);
@@ -1264,12 +1508,42 @@ fn pet_drag(app: AppHandle, dx: f64, dy: f64) {
             }
         }
     };
-    let nx = cx + dx;
-    let ny = cy + dy;
+    let mut nx = cx + dx;
+    let mut ny = cy + dy;
+    let headroom = *lock(&state.pet_headroom);
+    // 绑了显示器：猫的画面不能被拖出那块屏幕（至少留 80px 看得见）。
+    let bound = {
+        let cfg = lock(&state.config);
+        let (w, h) = pet_size(&cfg);
+        bound_monitor(&app, &cfg.monitor).map(|mon| {
+            let area = mon.work_area();
+            let sf = mon.scale_factor();
+            (
+                area.position.x as f64 / sf,
+                area.position.y as f64 / sf,
+                area.size.width as f64 / sf,
+                area.size.height as f64 / sf,
+                w,
+                h,
+            )
+        })
+    };
+    if let Some((ax, ay, aw, ah, w, h)) = bound {
+        // 猫画面的左上角（窗口左上角 + 气泡留白）。
+        let sx = nx;
+        let sy = ny + headroom;
+        let min_x = ax - w + 80.0;
+        let max_x = (ax + aw - 80.0).max(min_x);
+        let min_y = ay - h + 80.0;
+        let max_y = (ay + ah - 80.0).max(min_y);
+        nx = sx.clamp(min_x, max_x);
+        ny = sy.clamp(min_y, max_y) - headroom;
+    }
     *pos_guard = Some((nx, ny));
     let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
     let mut cfg = lock(&state.config);
-    cfg.position = Some(Position { x: nx, y: ny });
+    // 配置里记的是猫画面的位置（没有气泡留白时的窗口位置）。
+    cfg.position = Some(Position { x: nx, y: ny + headroom });
     save_config(&app, &cfg);
 }
 
@@ -1313,7 +1587,13 @@ fn pet_smoke(kind: String, detail: String) {
 
 #[tauri::command]
 fn settings_set_language(app: AppHandle, language: String) {
-    let lang = if language == "en" { "en" } else { "zh" };
+    // 「auto」= 跟随系统；其余必须是白名单里的语言，认不出就退回简体中文。
+    let lang = if config::LANGUAGES.contains(&language.as_str()) {
+        language
+    } else {
+        "zh".to_string()
+    };
+    config::set_ui_language(config::resolve_language(&lang));
     apply_config(&app, serde_json::json!({ "language": lang }));
 }
 
@@ -1501,8 +1781,9 @@ fn skin_changed(app: AppHandle) {
 
 #[tauri::command]
 fn menu_get_items(app: AppHandle) -> Vec<MenuItem> {
-    let lang = lock(&app.state::<AppState>().config).language.clone();
-    context_menu_items(&lang)
+    let state = app.state::<AppState>();
+    let lang = lock(&state.config).language.clone();
+    context_menu_items(&lang, state.paused.load(Ordering::Relaxed))
 }
 
 #[tauri::command]
@@ -1513,6 +1794,12 @@ fn menu_pick(app: AppHandle, action: String) {
         "settings" => create_settings_window(&app),
         "reset-position" => bring_pet_on_screen(&app),
         "check-update" => create_settings_window_with(&app, Some(serde_json::json!({ "checkUpdate": true }))),
+        "toggle-pause" => toggle_pause(&app),
+        // 提权重启：新的进程起来之前这个旧的得先退（elevate.rs 里新进程在等我们）。
+        "relaunch-admin" => match elevate::relaunch_elevated() {
+            Ok(()) => pet_quit(app),
+            Err(e) => debug_log(&format!("relaunch-admin: {}", e)),
+        },
         "quit" => pet_quit(app),
         _ => {}
     }
@@ -1521,6 +1808,172 @@ fn menu_pick(app: AppHandle, action: String) {
 #[tauri::command]
 fn menu_close(app: AppHandle) {
     close_context_menu(&app);
+}
+
+// ==================== 气泡留白 / 显示器 / 提权 / 语言 ====================
+
+/// 渲染进程量好「气泡要多大地方」之后报上来，主进程把桌宠窗口往上撑高。
+///
+/// 猫的画面钉在窗口底部（前端 `#stage` 的活），撑出来的留白只在猫头顶 ——
+/// 这样气泡叠到第 4 行也不会压到耳朵，窗口一多高猫自己不会上下跳。
+#[tauri::command]
+fn pet_headroom(app: AppHandle, height: f64) {
+    if !height.is_finite() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (w, h, max) = {
+        let cfg = lock(&state.config);
+        let (w, h) = pet_size(&cfg);
+        (w, h, 240.0 * cfg.scale)
+    };
+    let want = height.max(0.0).min(max).round();
+    let old = {
+        let mut guard = lock(&state.pet_headroom);
+        if (*guard - want).abs() < 1.0 {
+            return;
+        }
+        let old = *guard;
+        *guard = want;
+        old
+    };
+    let Some(win) = app.get_webview_window("pet") else {
+        return;
+    };
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    // 窗口左上角不动（那是 猫画面顶 − 旧留白），猫画面顶 = 窗口顶 + 新留白。
+    place_pet_window(
+        &app,
+        &win,
+        pos.x as f64 / sf,
+        pos.y as f64 / sf + old,
+        w,
+        h,
+        want,
+    );
+}
+
+/// 设置页的「显示器」下拉框要列出所有屏幕。坐标是逻辑像素。
+#[tauri::command]
+fn settings_monitors(app: AppHandle) -> serde_json::Value {
+    let primary = app.primary_monitor().ok().flatten();
+    let primary_pos = primary.as_ref().map(|m| (m.position().x, m.position().y));
+    let monitors: Vec<serde_json::Value> = sorted_monitors(&app)
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let area = m.work_area();
+            let sf = m.scale_factor();
+            serde_json::json!({
+                "index": i,
+                "name": m.name().cloned().unwrap_or_default(),
+                "primary": Some((m.position().x, m.position().y)) == primary_pos,
+                "x": area.position.x as f64 / sf,
+                "y": area.position.y as f64 / sf,
+                "width": area.size.width as f64 / sf,
+                "height": area.size.height as f64 / sf,
+            })
+        })
+        .collect();
+    serde_json::json!({ "monitors": monitors })
+}
+
+/// 设置页问「现在是不是管理员」。
+/// 以管理员身份重启（Windows）。成功了本进程就该退出 —— 新进程会带
+/// `--after-exit <本进程 pid>` 起来，等这边退干净再抢单实例锁。
+#[tauri::command]
+fn settings_relaunch_admin(app: AppHandle) -> Result<(), String> {
+    elevate::relaunch_elevated()?;
+    pet_quit(app);
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_elevated_status() -> serde_json::Value {
+    serde_json::json!({
+        "elevated": elevate::is_elevated(),
+        "supported": cfg!(target_os = "windows"),
+    })
+}
+
+/// MCP 服务端的状态（设置页用）：开着没有、地址是多少。
+#[tauri::command]
+fn settings_mcp_status() -> serde_json::Value {
+    serde_json::json!({
+        "enabled": mcp::is_running(),
+        "address": mcp::address(),
+    })
+}
+
+/// 渲染进程上报它实际用的界面语言（配置是「跟随系统」时由它说了算）。
+///
+/// 后端没有浏览器，读不到 `navigator.language`；「跟随系统」时只有渲染进程知道答案。
+/// 每个窗口启动时报一次，值变了才重建托盘和窗口标题。
+static REPORTED_LANG: Mutex<Option<&'static str>> = Mutex::new(None);
+
+#[tauri::command]
+fn ui_report_language(app: AppHandle, language: String) {
+    let lang = config::match_locale(&language);
+    let prev = {
+        let mut guard = lock(&REPORTED_LANG);
+        let prev = *guard;
+        *guard = Some(lang);
+        prev
+    };
+    if prev == Some(lang) {
+        return;
+    }
+    config::set_ui_language(lang);
+    refresh_titles(&app);
+    rebuild_tray(&app);
+}
+
+// ==================== macOS 输入诊断 ====================
+
+/// 重建一次输入后端（macOS：CGEventTap）。
+///
+/// 键盘突然不响应、换了外接键盘、装了 Karabiner 之类的虚拟键盘之后，
+/// tap 可能已经被系统关掉了 —— 重连一次比重启整个 app 轻。
+#[tauri::command]
+fn input_reconnect(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let (want_keys, want_mouse) = {
+        let cfg = lock(&state.config);
+        (cfg.global_keys, cfg.global_mouse)
+    };
+    let mut ctrl = lock(&state.input);
+    ctrl.stop();
+    ctrl.start(app.clone(), want_keys, want_mouse);
+    debug_log("input: reconnect");
+}
+
+/// macOS：两种授权各自的状态 + 见过的键盘类型（其它平台是 `null`）。
+#[tauri::command]
+fn input_diagnostic() -> serde_json::Value {
+    input::diagnostic().unwrap_or(serde_json::Value::Null)
+}
+
+/// macOS：把本 app 的「输入监控 / 辅助功能」授权重置掉。
+#[tauri::command]
+fn input_reset_permissions(app: AppHandle) -> Result<String, String> {
+    let id = app.config().identifier.clone();
+    input::reset_permissions(&id)
+}
+
+/// macOS：开 / 关「按下你想改的那颗键」的学习模式。
+#[tauri::command]
+fn input_learn_modifier(on: bool) {
+    input::learn_modifier(on);
+}
+
+/// macOS：学习结果 `{ from: 物理键名, device: 键盘类型号 }`。
+#[tauri::command]
+fn input_learned() -> Option<serde_json::Value> {
+    input::learned_modifier()
+        .map(|(from, device)| serde_json::json!({ "from": from, "device": device }))
 }
 
 // ==================== 自动更新 ====================
@@ -1560,6 +2013,12 @@ const TRAY_ID: &str = "main";
 /// 两次 tick 之间的时间也会拉长。5 秒足够宽松，
 /// 又比真实的睡眠（几十秒到几小时）短得多。
 const WAKE_GAP_MS: u64 = 5000;
+
+/// 是不是 `--mcp`（stdio 模式）启动的。
+///
+/// 放进 `AppState` 之前先用一个全局量传一下 —— `main()` 比 `setup()` 早，
+/// 那时候还没有 `AppHandle` 可以 `manage`。
+static MCP_STDIO: AtomicBool = AtomicBool::new(false);
 
 /// 建托盘图标。
 ///
@@ -1674,20 +2133,44 @@ fn spawn_wake_detector(app: &AppHandle) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+
     // ⚠️ hook 模式必须在建 Builder **之前**判掉：
     //    Claude Code 拉起来的这个进程只负责把事件转给正在跑的那只小叽，
     //    绝不能建窗口、跑 setup、抢单实例锁。
-    if std::env::args().any(|arg| arg == "--agent-hook") {
+    if args.iter().any(|arg| arg == "--agent-hook") {
         // ⚠️ 失败也 exit(0)：hook 报非 0 会打断用户那一轮 Claude Code 对话。
         agent::run_hook_mode();
         std::process::exit(0);
     }
 
+    // 提权重启：新的这个进程是管理员，旧的（没提权的）那个得先退出。
+    // 这里等它退干净再继续 —— 否则两个实例会抢单实例锁，
+    // 新的那个会被当成「已经在运行」，窗口一个都不出来。
+    if let Some(idx) = args.iter().position(|arg| arg == "--after-exit") {
+        if let Some(pid) = args.get(idx + 1).and_then(|v| v.parse::<u32>().ok()) {
+            elevate::wait_for_exit(pid, Duration::from_secs(20));
+        }
+    }
+
+    // `--mcp`：MCP 客户端把小叽当子进程拉起来，走 stdio（stdin 一行一个请求，
+    // stdout 一行一个响应）。这个模式**不弹窗口、不建托盘**，读完 stdin 就退出。
+    //
+    // ⚠️ 它必须把整个 Tauri app 建起来（工具要改设置、换皮肤、广播事件），
+    //    只是不显示界面 —— 所以不能像 `--agent-hook` 那样在建 Builder 之前判掉。
+    // ⚠️ 已经有一个小叽在跑的时候，这个进程会被单实例锁顶掉（客户端收不到任何响应）。
+    //    所以常态是 HTTP 那个地址，stdio 只给「没有别的实例在跑」的场景。
+    let mcp_stdio = args.iter().any(|arg| arg == "--mcp");
+    MCP_STDIO.store(mcp_stdio, Ordering::Relaxed);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("pet") {
-                let _ = win.show();
-            }
+            // 又一个实例被拉起来了（比如用户又双击了一次图标）：
+            // 把猫叫出来 —— 「用户隐藏」清掉，但暂停 / 退让状态不动。
+            app.state::<AppState>()
+                .user_hidden
+                .store(false, Ordering::Relaxed);
+            refresh_pet_visibility(app);
         }))
         // 自动更新。公钥和服务器地址在 tauri.conf.json 的 plugins.updater 里。
         //
@@ -1714,6 +2197,10 @@ fn main() {
                 scale: 1.0,
                 prev_fg: None,
             }),
+            paused: AtomicBool::new(false),
+            user_hidden: AtomicBool::new(false),
+            yielded: AtomicBool::new(false),
+            pet_headroom: Mutex::new(0.0),
         })
         .invoke_handler(tauri::generate_handler![
             pet_open_settings,
@@ -1744,11 +2231,23 @@ fn main() {
             menu_get_items,
             menu_pick,
             menu_close,
+            pet_headroom,
+            settings_monitors,
+            settings_elevated_status,
+    settings_relaunch_admin,
+            settings_mcp_status,
+            ui_report_language,
+            input_reconnect,
+            input_diagnostic,
+            input_reset_permissions,
+            input_learn_modifier,
+            input_learned,
             updater_check,
             updater_install,
             agent_status,
             agent_install_hook,
             agent_uninstall_hook,
+            agent_prompt_for_ai,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1759,27 +2258,35 @@ fn main() {
             let want_keys = cfg.global_keys;
             let want_mouse = cfg.global_mouse;
             let auto_launch = cfg.auto_launch;
+            let auto_admin = cfg.autostart_admin;
+            let mcp_enabled = cfg.mcp_enabled;
+            let mcp_stdio = MCP_STDIO.load(Ordering::Relaxed);
             let lang = cfg.language.clone();
             // 全局快捷键：用户可能早就改过，按配置里的来（不是写死的默认值）。
             let hotkeys = hotkey::HotkeySet::from_config(
                 &cfg.hotkey_open_settings,
                 &cfg.hotkey_toggle_pet,
+                &cfg.hotkey_toggle_pause,
             );
 
             {
                 let state = handle.state::<AppState>();
+                #[cfg(target_os = "macos")]
+                lock(&state.input).set_remap(cfg.mac_remap.clone());
                 *lock(&state.config) = cfg;
                 lock(&state.input).set_hotkeys(hotkeys);
             }
 
-            create_pet_window(&handle);
-            // 菜单窗口也只建一次，之后反复 hide / show。
-            // 放在 setup() 里建是安全的：这时事件循环还没跑，不在 WebView2 的回调里，
-            // 不会踩 wry#583 的死锁。
-            create_menu_window(&handle);
-            // 冒烟测试的后端标记（build-support/smoke.mjs 在日志里找它）。
-            // 有了这一行 = 窗口都建出来了；还缺 `smoke: ready` = 渲染器没起来。
-            debug_log("smoke: backend ready");
+            if !mcp_stdio {
+                create_pet_window(&handle);
+                // 菜单窗口也只建一次，之后反复 hide / show。
+                // 放在 setup() 里建是安全的：这时事件循环还没跑，不在 WebView2 的回调里，
+                // 不会踩 wry#583 的死锁。
+                create_menu_window(&handle);
+                // 冒烟测试的后端标记（build-support/smoke.mjs 在日志里找它）。
+                // 有了这一行 = 窗口都建出来了；还缺 `smoke: ready` = 渲染器没起来。
+                debug_log("smoke: backend ready");
+            }
 
             // 只为「真要用到」的权限弹框：
             // 全局键盘 → 「输入监控」；保密模式 → 「辅助功能」。
@@ -1789,7 +2296,7 @@ fn main() {
             //    只开保密模式、不开全局跟随的用户，也需要「辅助功能」
             //    才能探测密码框。老代码把 prompt 放在那个 if 里面，
             //    这类用户永远拿不到授权框。
-            {
+            if !mcp_stdio {
                 let state = handle.state::<AppState>();
                 let want_secret = lock(&state.config).secret_mode;
                 input::prompt_permission_if_needed(want_keys, want_secret);
@@ -1799,16 +2306,38 @@ fn main() {
                 }
             }
 
-            apply_login_item(auto_launch);
+            apply_login_item(&handle, auto_launch, auto_admin);
 
             // System Tray
-            create_tray(&handle, &lang);
+            if !mcp_stdio {
+                create_tray(&handle, &lang);
+            }
 
             // B1 AI 编程伴侣：起本地 socket 服务端 + 建初始状态。
             //
             // ⚠️ 放在 setup 里（而不是 main 里）：这个服务只在「界面已经跑起来」时才有意义，
             //    而且 hook 进程正是靠它写出来的 agent-ipc.json 找到我们的。
             agent::start(&handle);
+
+            // MCP 服务端（HTTP `127.0.0.1:27420/mcp`）：只有用户开了才起。
+            if mcp_enabled {
+                if let Err(e) = mcp::start(handle.clone()) {
+                    debug_log(&e);
+                }
+            }
+            // `--mcp`：另起一条线程读 stdin（不能占主线程 —— 事件循环得留在主线程）。
+            // 客户端关了 stdin → `run_stdio` 返回 → 整个进程退出。
+            if mcp_stdio {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    let code = mcp::run_stdio(h);
+                    std::process::exit(code);
+                });
+            }
+
+            // 前台探测（全屏 / 游戏 / CAD / 反作弊）：1Hz 一条线程。
+            // 决定「全屏退让」「自动暂停监听」「降到 30 帧」。
+            power::start(&handle);
 
             // 睡眠/唤醒检测线程 —— 见 spawn_wake_detector 的注释。
             spawn_wake_detector(&handle);
@@ -1825,6 +2354,11 @@ fn main() {
                 loop {
                     std::thread::sleep(Duration::from_millis(16));
                     tick = tick.wrapping_add(1);
+                    // 暂停监听（防反作弊）时这条线程整个歇着：窗口都藏了，没什么可判的，
+                    // 而且反作弊正在扫「谁在读光标」。
+                    if app_cursor.state::<AppState>().paused.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     if tick % 15 == 0 || geom.is_none() {
                         geom = query_pet_geometry(&app_cursor);
                         // 顺手存进全局缓存 —— 全局输入钩子的回调也要用它
@@ -1918,7 +2452,14 @@ fn main() {
                             // 不会去打扰那些「启动之前就授过权」的用户。
                             ctrl.note_permission_granted();
                         }
-                        if want_keys || want_mouse {
+                        let paused = state.paused.load(Ordering::Relaxed);
+                        if paused {
+                            // 暂停期间只留快捷键那一路钩子；它要是没建起来就退避重试，
+                            // 不然用户按「恢复」键没反应。
+                            if !ctrl.is_running() && perm_ok && tick % 8 == 0 {
+                                ctrl.start(app_secret.clone(), false, false);
+                            }
+                        } else if want_keys || want_mouse {
                             if granted_now {
                                 // ⚠️ 必须重建一次 hook。
                                 //    原来那条 tap 是在没授权的时候建的，macOS 不会
@@ -1967,7 +2508,7 @@ fn main() {
                     if let Some(status) = payload {
                         let _ = app_secret.emit("input:status-changed", status);
                     }
-                    if secret_on {
+                    if secret_on && !state.paused.load(Ordering::Relaxed) {
                         if let Some(res) = secret::probe_password_field() {
                             let prev = state
                                 .last_secret_state

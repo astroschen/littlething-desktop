@@ -27,7 +27,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::config::{Config, Position};
+use crate::config::{Config, Position, RemapRule, LANGUAGES};
 
 // ---------------------------------------------------------------------------
 // 基础转换（toInt / toNumber / toBool）
@@ -210,6 +210,87 @@ fn normalize_position(value: Option<&Value>) -> Option<Position> {
     Some(Position { x, y })
 }
 
+/// 枚举型字符串：只认白名单里的值。
+///
+/// 不认的（手改坏的、别的版本写的、拼错的）一律退回默认 ——
+/// 这类字段下游都是直接 `match` 的，喂个没见过的值进去只会悄悄走错分支。
+fn to_enum(value: Option<&Value>, allowed: &[&str], fallback: &str) -> String {
+    match value.and_then(|v| v.as_str()) {
+        Some(s) if allowed.contains(&s) => s.to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+/// 多显示器绑定：`free` / `primary` / 显示器序号（0 起，上限 99）。
+///
+/// 序号写成数字也认（`"monitor": 1` 和 `"monitor": "1"` 等价）。
+fn to_monitor(value: Option<&Value>, fallback: &str) -> String {
+    match value {
+        Some(Value::String(s)) if s == "free" || s == "primary" => s.clone(),
+        Some(Value::String(s))
+            if !s.is_empty() && s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            s.clone()
+        }
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(i) if i <= 99 => i.to_string(),
+            _ => fallback.to_string(),
+        },
+        _ => fallback.to_string(),
+    }
+}
+
+/// macOS 修饰键重映射：能认的物理键。
+pub const REMAP_FROM: [&str; 9] = [
+    "LeftCommand",
+    "RightCommand",
+    "LeftControl",
+    "RightControl",
+    "LeftOption",
+    "RightOption",
+    "LeftShift",
+    "RightShift",
+    "CapsLock",
+];
+
+/// macOS 修饰键重映射：能映射成的逻辑键（`None` = 按了当没按）。
+pub const REMAP_TO: [&str; 6] = ["Meta", "Control", "Alt", "Shift", "CapsLock", "None"];
+
+/// 重映射规则列表：一条认不出的规则只丢它自己。
+///
+/// 同一块键盘的同一个物理键只保留最后一条（后写的覆盖先写的），
+/// 上限 32 条 —— 配置是手改的，不设上限等于让一个数组把渲染卡住。
+fn to_remap_rules(value: Option<&Value>) -> Vec<RemapRule> {
+    let Some(list) = value.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<RemapRule> = Vec::new();
+    for item in list.iter().take(32) {
+        let Some(obj) = item.as_object() else { continue };
+        let from = obj.get("from").and_then(|v| v.as_str()).unwrap_or("");
+        let to = obj.get("to").and_then(|v| v.as_str()).unwrap_or("");
+        if !REMAP_FROM.contains(&from) || !REMAP_TO.contains(&to) {
+            continue;
+        }
+        let device = match obj.get("device").and_then(|v| v.as_str()) {
+            Some(d)
+                if d == "all"
+                    || (!d.is_empty() && d.len() <= 4 && d.chars().all(|c| c.is_ascii_digit())) =>
+            {
+                d.to_string()
+            }
+            _ => "all".to_string(),
+        };
+        out.retain(|r| !(r.device == device && r.from == from));
+        out.push(RemapRule {
+            device,
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // 主入口
 // ---------------------------------------------------------------------------
@@ -229,10 +310,7 @@ pub fn sanitize_config(raw: &Value) -> Config {
     let f = |key: &str| obj.get(key);
 
     Config {
-        language: match f("language").and_then(|v| v.as_str()) {
-            Some("en") => "en".to_string(),
-            _ => "zh".to_string(),
-        },
+        language: to_enum(f("language"), &LANGUAGES, &d.language),
         coat: to_string_or(f("coat"), &d.coat),
         skin_id: to_string_or(f("skinId"), ""),
         show_keyboard: to_bool(f("showKeyboard"), d.show_keyboard),
@@ -253,14 +331,22 @@ pub fn sanitize_config(raw: &Value) -> Config {
         headphone_mode: to_bool(f("headphoneMode"), d.headphone_mode),
         float_notes: to_bool(f("floatNotes"), d.float_notes),
         debug: to_bool(f("debug"), d.debug),
-        // 两个全局快捷键。写坏了退回默认（护栏见 to_hotkey 的注释）。
+        // 三个全局快捷键。写坏了退回默认（护栏见 to_hotkey 的注释）。
         hotkey_open_settings: to_hotkey(f("hotkeyOpenSettings"), &d.hotkey_open_settings),
         hotkey_toggle_pet: to_hotkey(f("hotkeyTogglePet"), &d.hotkey_toggle_pet),
+        hotkey_toggle_pause: to_hotkey(f("hotkeyTogglePause"), &d.hotkey_toggle_pause),
         position: normalize_position(f("position")),
-        skin_ui: match f("skinUi").and_then(|v| v.as_str()) {
-            Some("doodle") => "doodle".to_string(),
-            _ => "glass".to_string(),
-        },
+        skin_ui: to_enum(f("skinUi"), &["glass", "doodle"], &d.skin_ui),
+        keyboard_layout: to_enum(f("keyboardLayout"), &["65", "98", "108"], &d.keyboard_layout),
+        keyboard_facing: to_enum(f("keyboardFacing"), &["cat", "viewer"], &d.keyboard_facing),
+        fps_cap: to_enum(f("fpsCap"), &["auto", "60", "30"], &d.fps_cap),
+        fullscreen_yield: to_bool(f("fullscreenYield"), d.fullscreen_yield),
+        click_through_lock: to_bool(f("clickThroughLock"), d.click_through_lock),
+        pause_on_anticheat: to_bool(f("pauseOnAnticheat"), d.pause_on_anticheat),
+        autostart_admin: to_bool(f("autostartAdmin"), d.autostart_admin),
+        monitor: to_monitor(f("monitor"), &d.monitor),
+        mcp_enabled: to_bool(f("mcpEnabled"), d.mcp_enabled),
+        mac_remap: to_remap_rules(f("macRemap")),
         // 桌具的三个颜色：坏值一律退回默认，别让一个手滑写坏的配置带走整只猫。
         desk_cap: to_hex_color(f("deskCap"), &d.desk_cap),
         desk_tray: to_hex_color(f("deskTray"), &d.desk_tray),
@@ -391,7 +477,7 @@ mod tests {
     fn junk_config_falls_back_per_field() {
         let cfg = sanitize_config(&json!({
             "opacity": "x", "scale": "abc", "alwaysOnTop": null,
-            "position": "nonsense", "skinUi": "weird", "language": "fr",
+            "position": "nonsense", "skinUi": "weird", "language": "xx",
             "globalKeys": "yes", "globalMouse": 0, "secretMode": "no",
             "sleepMinutes": "x", "mouseJitterAmount": 5, "coat": 123
         }));
@@ -473,5 +559,68 @@ mod tests {
         let base = sanitize_config(&json!({ "opacity": 0.5 }));
         let merged = merge_config(&base, &json!("not a patch"));
         assert_eq!(merged.opacity, 0.5);
+    }
+
+    // -- 新增的枚举字段 ----------------------------------------------------
+
+    #[test]
+    fn enum_fields_only_take_whitelisted_values() {
+        let cfg = sanitize_config(&json!({
+            "keyboardLayout": "108", "keyboardFacing": "viewer", "fpsCap": "30",
+            "language": "ja", "monitor": "2", "mcpEnabled": true
+        }));
+        assert_eq!(cfg.keyboard_layout, "108");
+        assert_eq!(cfg.keyboard_facing, "viewer");
+        assert_eq!(cfg.fps_cap, "30");
+        assert_eq!(cfg.language, "ja");
+        assert_eq!(cfg.monitor, "2");
+        assert!(cfg.mcp_enabled);
+
+        // 认不出的值退回默认 —— 一个都没见过的值不该悄悄生效。
+        let bad = sanitize_config(&json!({
+            "keyboardLayout": "87", "keyboardFacing": "sideways", "fpsCap": 144,
+            "language": "xx", "monitor": "left", "mcpEnabled": "off"
+        }));
+        assert_eq!(bad.keyboard_layout, "65");
+        assert_eq!(bad.keyboard_facing, "cat");
+        assert_eq!(bad.fps_cap, "auto");
+        assert_eq!(bad.language, "zh");
+        assert_eq!(bad.monitor, "free");
+        assert!(!bad.mcp_enabled);
+
+        // 显示器序号写成数字也认。
+        assert_eq!(sanitize_config(&json!({ "monitor": 1 })).monitor, "1");
+        // 布尔新开关的默认值。
+        let d = sanitize_config(&json!({}));
+        assert!(!d.fullscreen_yield);
+        assert!(!d.click_through_lock);
+        assert!(!d.pause_on_anticheat);
+        assert!(!d.autostart_admin);
+    }
+
+    #[test]
+    fn remap_rules_drop_only_the_bad_ones() {
+        let cfg = sanitize_config(&json!({
+            "macRemap": [
+                { "device": "all", "from": "LeftCommand", "to": "Control" },
+                { "device": "all", "from": "Nonsense", "to": "Control" },
+                { "device": "all", "from": "LeftControl", "to": "Hyper" },
+                { "from": "RightOption", "to": "None" },
+                // 同一块键盘的同一个键后写的覆盖先写的。
+                { "device": "38", "from": "LeftCommand", "to": "Alt" }
+            ]
+        }));
+        assert_eq!(cfg.mac_remap.len(), 3);
+        assert_eq!(cfg.mac_remap[0].from, "LeftCommand");
+        assert_eq!(cfg.mac_remap[0].to, "Control");
+        // 设备没写 → 当成所有键盘。
+        assert_eq!(cfg.mac_remap[1].from, "RightOption");
+        assert_eq!(cfg.mac_remap[1].device, "all");
+        assert_eq!(cfg.mac_remap[2].device, "38");
+        assert_eq!(cfg.mac_remap[2].to, "Alt");
+
+        // 不是数组 / 是空数组 → 空规则。
+        assert!(sanitize_config(&json!({ "macRemap": "nope" })).mac_remap.is_empty());
+        assert!(sanitize_config(&json!({ "macRemap": [] })).mac_remap.is_empty());
     }
 }

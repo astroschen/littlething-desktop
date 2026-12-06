@@ -1,308 +1,34 @@
 import { createSkins } from './skins';
 import { createSkinStore } from './skin-store';
-import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
+// t 在这里改名成 tr：表里还有别的名字带 t 的本地函数（errText / errorText），
+// 而且调用点一律写成 tr(lang, key) —— 语言是显式参数，
+// 不靠某个模块级变量「猜」现在是什么语言。
+import { HTML_LANG, LANG_OPTIONS, resolveLang, t as tr, type Lang } from './i18n';
+import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRemapRule, MonitorInfo, PetConfig, UpdateInfo } from './bridge';
 
 (() => {
   const api = window.settingsAPI;
   if (!api) return;
 
   const cfg: PetConfig = { ...api.getConfig() };
-  cfg.language = cfg.language === 'en' ? 'en' : 'zh';
+  // cfg.language 不做钳制：后端本来就认 'auto' 和九种具体语言，
+  // 这里原样留着（保存、api.setLanguage 都要用户选的那个值）。
   // 页面上这些 id 都在 settings.html 里写死。类型上按「表单控件」放宽：
   // value / checked / disabled 在 input、select、button 上都有，
   // 省得每个调用点都断言一遍（运行时行为一点不变）。
   type Ctl = HTMLElement & { value: string; checked: boolean; disabled: boolean };
   const $ = (id: string) => document.getElementById(id) as Ctl;
 
-  const I18N = {
-    zh: {
-      title: '小叽 · 桌宠设置',
-      subtitle: '设置保存在本机，重启后依然生效。',
-      appearance: '外观',
-      uiTheme: '界面风格',
-      language: '界面语言',
-      coat: '毛色',
-      // 皮肤名：键名与 skins.js 的 coat id 对齐（coat_<id>）。
-      // 新增皮肤时只需在 skins.js 的 COATS 里加一项，这里补一条翻译即可；
-      // 没补翻译也不影响显示 —— 会退回 skins.js 里的中文名。
-      coat_jiba: '叽吧猫',
-      coat_tuxedo: '奶牛猫',
-      coat_orange: '橘猫',
-      coat_tabby: '狸花猫',
-      coat_calico: '三花猫',
-      coat_white: '白猫',
-      coat_blue: '蓝灰猫',
-      coat_rune: '符文猫',
-      coat_yuanshou: '元首猫',
-      coat_christmas: '圣诞猫',
-      customSkin: '自定义皮肤',
-      customSkinEdit: '✎ 编辑皮肤…',
-      customSkinEmpty: '还没有自己的皮肤 —— 点「编辑皮肤…」画一只吧。',
-      demoWindow: '演示窗口',
-      demoWindowOpen: '打开演示窗口…',
-      showKeyboard: '显示键盘',
-      showMouse: '显示鼠标',
-      leftMouse: '左手鼠标布局',
-      deskCap: '键帽颜色',
-      deskTray: '键托颜色',
-      deskMouse: '鼠标颜色',
-      deskNote: '桌具配色不跟着皮肤走。',
-      deskReset: '恢复默认',
-      autoDemo: '演示模式（自动打字）',
-      globalKeys: '全局键盘跟随',
-      globalMouse: '全局鼠标跟随',
-      mouseJitter: '允许鼠标躁动',
-      mouseJitterAmount: '躁动强度',
-      behavior: '行为',
-      hotkeyOpenSettings: '快捷键：打开设置',
-      hotkeyTogglePet: '快捷键：显示 / 隐藏小猫',
-      hotkeyHint: '写法：Ctrl / Alt / Shift / Meta + 一个键，比如 Ctrl+Alt+S。留空 = 禁用。',
-      hotkeyBad: '这个写法认不出来',
-      hotkeyNeedsModifier: '得带修饰键（Ctrl / Alt / Shift / Meta），或者用 F1–F12',
-      sleepMinutes: '入睡等待（分钟）',
-      scale: '整体缩放（猫和桌子一起）',
-      opacity: '不透明度',
-      alwaysOnTop: '永远置顶',
-      autoLaunch: '开机自动启动',
-      allowDrag: '允许拖动猫咪',
-      secretMode: '保密模式（输密码时扭头不看）',
-      headphoneMode: '耳机监听（戴耳机时小猫戴耳机并飘歌词）',
-      floatNotes: '播放时飘音符（没插耳机也飘）',
-      debug: '启用诊断日志',
-      save: '保存',
-      cancel: '取消',
-      resetPosition: '重置位置',
-      tip: '提示：按住猫咪本体拖动即可移动位置（可在下方「允许拖动猫咪」中关闭）；托盘图标右键可以显示/隐藏猫、打开设置或退出。全局输入跟随只读取键位与鼠标按键/移动用于驱动动画，不记录输入内容，可随时关闭。保密模式只向系统询问「当前焦点是不是密码框」，绝不读取密码内容，保密期间小键盘也不会显示任何字符。',
-      minutes: ' 分钟',
-      // 全局输入状态条
-      stWorking: '全局跟随已就绪',
-      stWorkingDetail: '猫会跟着你的键盘和鼠标动。',
-      stNeedPerm: 'macOS 需要「辅助功能」授权',
-      stNeedPermDetail: '没有这个授权，系统不会把你在别的软件里的输入告诉小叽。点下面的按钮打开系统设置，把小叽打开。授权后小叽会自动重装监听；如果键盘还是没反应，退出小叽再打开一次。',
-      // 「输入监控」是另一个授权（监听键盘事件专用）。
-      // Tauri 版走原生 CGEventTap，要的是它。
-      // 写死一句会让一半的用户照着找错开关。
-      stNeedPermInput: 'macOS 需要「输入监控」授权',
-      stNeedPermInputDetail: '没有这个授权，小叽读不到你在别的软件里按的键（鼠标不受影响）。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果键盘还是没反应，退出小叽再打开一次。',
-      stNeedPermBtn: '打开系统设置',
-      stNeedPermHotkey: '快捷键需要授权',
-      stNeedPermHotkeyDetail: '全局快捷键要读你在别的软件里按的键，macOS 得给「输入监控」权限，小叽才认得出这个组合键。点下面的按钮打开系统设置 → 隐私与安全性 → 输入监控，把小叽打开。授权后小叽会自动重装监听；如果快捷键还是没反应，退出小叽再打开一次。',
-      stUnsupported: '这个平台暂时不支持全局跟随',
-      stUnsupportedDetail: '全局键鼠跟随目前只支持 Windows、macOS 和 Linux（X11 会话）。',
-      stUnsupportedHotkey: '这个平台暂时不支持全局快捷键',
-      stUnsupportedHotkeyDetail: '全局快捷键要读你在别的软件里按的键，目前 Windows、macOS 和 Linux（X11 会话）能做到。Wayland 还不支持。先用右键菜单。',
-      stWayland: 'Wayland 下暂时不支持全局跟随',
-      stWaylandDetail: 'Wayland 下 X11 的录制只能录到一半（只听得见 X11 客户端的按键），半聋比全聋更坑人，所以不做。登录界面右下角选「Ubuntu on Xorg」用 X11 会话就能用。',
-      stFailed: '全局跟随启动失败',
-      stFailedDetail: '小叽没能装上系统级的输入监听。',
-      // 后端返回的是**代号**（不是给人看的句子）——
-      // 这个字段会被原样显示出来，英文界面下出现一段中文没法看。
-      // 代号 → 文案的映射在 errorText() 里。
-      stErrTapCreate: '系统级的输入监听装不上（CGEventTap 创建失败）',
-      stErrHookInstall: '系统级的输入监听装不上（SetWindowsHookEx 失败）',
-      stErrNoX11: '找不到 X11 显示（DISPLAY 没设，或这台机器上没跑 X11）',
-      stErrNoXtst: '系统里没装 libXtst（XRecord 录全局输入要它）：装个 libxtst6 就行',
-      stErrXRecord: 'XRecord 录不上全局输入（X 服务还没起来？）',
-      stKeyboardBlocked: '键盘这一路被系统挡住了',
-      stKeyboardBlockedDetail: '监听器起来了、鼠标也在跟，但一个键盘事件都没收到。macOS 上通常是「输入监控」还没授权，或者授权之后要退出小叽再打开一次。鼠标跟随不受影响。',
-      stKeyboardSilent: '授权拿到了，但键盘还没通',
-      stKeyboardSilentDetail: '「输入监控」已经授权了，可小叽还是一个键盘事件都没收到。macOS 上这种情况通常要退出并重开一次小叽才生效。鼠标跟随不受影响。',
-      stDegraded: '全局跟随可能不完整',
-      stDegradedDetail: '监听装上了，但系统没有授权它读取输入，功能可能不生效。',
-      stOff: '全局跟随已关闭',
-      stOffDetail: '打开上面的开关，小叽才会跟着你的键盘和鼠标动。',
-      stRecheck: '重新检测',
-      // 自动更新
-      update: '更新',
-      updateCurrent: '当前版本',
-      updateCheck: '检查更新',
-      updateCheckBtn: '检查更新',
-      updateChecking: '正在检查…',
-      updateUpToDate: '已经是最新版本了',
-      updateUpToDateDetail: '当前版本 {v}，没什么要装的。',
-      updateAvailable: '有新版本',
-      updateAvailableDetail: '{v} 已经放出来了。装之前可以先看看下面这段更新说明。',
-      updateInstall: '下载并安装',
-      updateDownloading: '正在下载…',
-      updateDownloadingDetail: '已经下了 {done}{total}',
-      updateInstalling: '正在安装…',
-      updateInstalled: '装好了，正在重新打开小叽…',
-      updateUnsupported: '这个系统暂时不支持自动更新',
-      updateUnsupportedDetail: 'Windows 和 macOS 能自动更新；Linux 这边我们发的是 deb，装到系统目录要管理员权限，暂不支持自动更新 —— 到发布页手动下就行。',
-      updateFailed: '检查失败',
-      updateFailedDetail: '连不上更新服务器，或者下载包没通过签名校验。稍后再试一次，或者到发布页手动下载。',
-      updateNotes: '更新说明',
-      updateBytes: ' {n}',
-      // AI 编程伴侣（Claude Code）
-      agent: '🤖 AI 编程伴侣',
-      agentHook: 'Claude Code hook',
-      agentInstall: '安装 hook',
-      agentUninstall: '卸载 hook',
-      agentInstalling: '正在安装…',
-      agentUninstalling: '正在卸载…',
-      agentInstalled: 'hook 已安装',
-      agentInstalledDetail: '装在 {path}。当前状态：{state}，正在跑的会话：{n} 个。',
-      agentNotInstalled: 'hook 还没装',
-      agentNotInstalledDetail: '装上以后，Claude Code 一有动静，小叽就会跟着演（干活敲键盘、思考冒气泡、等你确认时抬头看你）。装 hook 只会往 {path} 里追加几条命令，别的 hook 都保留 —— 而且只报状态，不读你的对话内容。',
-      agentIdle: '闲着',
-      agentWorking: '在干活',
-      agentThinking: '在思考',
-      agentWaiting: '在等你确认',
-      agentError: '出错了',
-      agentDone: '刚干完',
-      agentUnsupported: '这台机器上暂时用不了',
-      agentUnsupportedDetail: '没找到 Claude Code 的设置目录，或者它的设置文件不是合法的 JSON —— 为了不弄坏你的配置，我们没有动它。',
-      // agent_status 的 reason 是机器可读代号 —— 这里翻成人话。
-      agentErrClaudeSettingsMissing: '找不到 Claude Code 的设置文件（{path}）',
-      agentErrClaudeSettingsInvalid: 'Claude Code 的设置文件不是合法的 JSON —— 为了不弄坏你的配置，没有动它。',
-      agentErrHomeUnknown: '找不到用户目录，不知道 Claude Code 的设置在哪',
-      agentErrHookInstall: 'hook 装不上（写不进 ~/.claude/settings.json）',
-      agentFailed: '操作失败',
-      agentFailedDetail: '{err}'
-    },
-    en: {
-      title: 'LittleThing · Desktop Pet Settings',
-      subtitle: 'Settings are saved locally and apply after restart.',
-      appearance: 'Appearance',
-      uiTheme: 'Interface style',
-      language: 'Language',
-      coat: 'Coat color',
-      coat_jiba: 'Jiba',
-      coat_tuxedo: 'Tuxedo',
-      coat_orange: 'Orange',
-      coat_tabby: 'Tabby',
-      coat_calico: 'Calico',
-      coat_white: 'White',
-      coat_blue: 'Blue-gray',
-      coat_rune: 'Rune',
-      coat_yuanshou: 'Marshal',
-      coat_christmas: 'Christmas',
-      customSkin: 'Custom skin',
-      customSkinEdit: '✎ Edit skin…',
-      customSkinEmpty: 'No custom skins yet — hit "Edit skin…" to make one.',
-      demoWindow: 'Demo window',
-      demoWindowOpen: 'Open demo window…',
-      showKeyboard: 'Show keyboard',
-      showMouse: 'Show mouse',
-      leftMouse: 'Left-handed layout',
-      deskCap: 'Keycap color',
-      deskTray: 'Tray color',
-      deskMouse: 'Mouse color',
-      deskNote: 'Desk colours are global — they do not follow the coat.',
-      deskReset: 'Reset',
-      autoDemo: 'Demo mode (auto typing)',
-      globalKeys: 'Global keyboard follow',
-      globalMouse: 'Global mouse follow',
-      mouseJitter: 'Allow mouse jitter',
-      mouseJitterAmount: 'Jitter strength',
-      behavior: 'Behavior',
-      hotkeyOpenSettings: 'Shortcut: open settings',
-      hotkeyTogglePet: 'Shortcut: show / hide the cat',
-      hotkeyHint: 'Format: Ctrl / Alt / Shift / Meta + one key, e.g. Ctrl+Alt+S. Leave empty to disable.',
-      hotkeyBad: 'This does not look like a shortcut',
-      hotkeyNeedsModifier: 'It needs a modifier (Ctrl / Alt / Shift / Meta), or use F1–F12',
-      sleepMinutes: 'Sleep after (minutes)',
-      scale: 'Overall scale (cat and desk together)',
-      opacity: 'Opacity',
-      alwaysOnTop: 'Always on top',
-      autoLaunch: 'Launch at login',
-      allowDrag: 'Allow dragging the cat',
-      secretMode: 'Secret mode (look away while typing passwords)',
-      headphoneMode: 'Headphone mode (wear headphones & float lyrics)',
-      floatNotes: 'Float notes while audio plays (no headphones needed)',
-      debug: 'Enable diagnostic log',
-      save: 'Save',
-      cancel: 'Cancel',
-      resetPosition: 'Reset position',
-      tip: 'Tip: press and drag the cat itself to move it (you can turn this off with "Allow dragging the cat" below); right-click the tray icon to show/hide the cat, open the settings or quit. Global input follow only reads keys and mouse buttons/position to drive the animation; nothing is recorded, and it can be turned off anytime. Secret mode only asks the system whether the focused control is a password field; it never reads password content, and no character is shown on the on-screen keyboard while you type.',
-      minutes: ' min',
-      stWorking: 'Global follow is ready',
-      stWorkingDetail: 'The cat will move along with your keyboard and mouse.',
-      stNeedPerm: 'macOS needs "Accessibility" permission',
-      stNeedPermDetail: 'Without this permission the system will not tell LittleThing what you type in other apps. Hit the button below to open System Settings and turn LittleThing on. The listener is reinstalled automatically — if the keyboard still does not respond, quit and reopen LittleThing once.',
-      stNeedPermInput: 'macOS needs "Input Monitoring" permission',
-      stNeedPermInputDetail: 'Without this permission LittleThing cannot see the keys you press in other apps (the mouse still works). Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the keyboard still does not respond, quit and reopen LittleThing once.',
-      stNeedPermBtn: 'Open System Settings',
-      stNeedPermHotkey: 'The shortcut needs permission',
-      stNeedPermHotkeyDetail: 'Global shortcuts read the keys you press in other apps, so macOS needs the Input Monitoring permission before LittleThing can recognise the combination. Hit the button below to open System Settings → Privacy & Security → Input Monitoring and turn LittleThing on. The listener is reinstalled automatically — if the shortcut still does not respond, quit and reopen LittleThing once.',
-      stUnsupported: 'Global follow is not available on this platform',
-      stUnsupportedDetail: 'Global key and mouse follow currently supports Windows, macOS and Linux (X11 sessions).',
-      stUnsupportedHotkey: 'Global shortcuts are not available on this platform',
-      stUnsupportedHotkeyDetail: 'Global shortcuts read the keys you press in other apps; Windows, macOS and Linux (X11 sessions) can do that today. Wayland is not supported yet. Use the right-click menu for now.',
-      stWayland: 'Global follow is not available on Wayland',
-      stWaylandDetail: 'On Wayland, X11 recording only catches half of it (keys pressed inside X11 apps only). Half-deaf is worse than deaf, so we skip it. Pick "Ubuntu on Xorg" at the bottom right of the login screen to use an X11 session.',
-      stFailed: 'Global follow failed to start',
-      stFailedDetail: 'LittleThing could not install the system-level input listener.',
-      // Backend failures come back as machine-readable codes, not sentences —
-      // they are shown verbatim, so an English UI would otherwise show Chinese.
-      stErrTapCreate: 'The system-level input listener could not be installed (CGEventTap creation failed)',
-      stErrHookInstall: 'The system-level input listener could not be installed (SetWindowsHookEx failed)',
-      stErrNoX11: 'No X11 display found (DISPLAY is not set, or this machine does not run X11)',
-      stErrNoXtst: 'libXtst is missing (XRecord needs it to record global input): install libxtst6',
-      stErrXRecord: 'XRecord could not start recording global input (is the X server up?)',
-      stKeyboardBlocked: 'The keyboard path is blocked by the system',
-      stKeyboardBlockedDetail: 'The listener is up and the mouse is following, but not a single key event came through. On macOS this usually means "Input Monitoring" is still off, or you need to quit and reopen LittleThing once after granting it. Mouse follow is unaffected.',
-      stKeyboardSilent: 'Permission granted, but the keyboard is still silent',
-      stKeyboardSilentDetail: '"Input Monitoring" is granted, yet LittleThing still receives no key events at all. On macOS this usually needs one quit-and-relaunch of LittleThing. Mouse follow is unaffected.',
-      stDegraded: 'Global follow may be incomplete',
-      stDegradedDetail: 'The listener is installed, but the system has not authorized it to read input, so it may not work.',
-      stOff: 'Global follow is off',
-      stOffDetail: 'Turn on the switch above for the cat to follow your keyboard and mouse.',
-      stRecheck: 'Re-check',
-      // Auto update
-      update: 'Update',
-      updateCurrent: 'Current version',
-      updateCheck: 'Check for updates',
-      updateCheckBtn: 'Check',
-      updateChecking: 'Checking…',
-      updateUpToDate: 'You are up to date',
-      updateUpToDateDetail: '{v} is the latest version — nothing to install.',
-      updateAvailable: 'A new version is out',
-      updateAvailableDetail: '{v} has been released. Read the notes below before installing.',
-      updateInstall: 'Download and install',
-      updateDownloading: 'Downloading…',
-      updateDownloadingDetail: 'Downloaded {done}{total}',
-      updateInstalling: 'Installing…',
-      updateInstalled: 'Installed — reopening LittleThing…',
-      updateUnsupported: 'Automatic updates are not available on this system',
-      updateUnsupportedDetail: 'Windows and macOS can update themselves. On Linux we ship a .deb, which needs administrator rights to install, so automatic updates are not available there — grab it from the releases page instead.',
-      updateFailed: 'The check failed',
-      updateFailedDetail: 'Could not reach the update server, or the downloaded package failed the signature check. Try again later, or download it from the releases page.',
-      updateNotes: 'Release notes',
-      updateBytes: ' {n}',
-      // AI coding companion (Claude Code)
-      agent: '🤖 AI Coding Companion',
-      agentHook: 'Claude Code hook',
-      agentInstall: 'Install hook',
-      agentUninstall: 'Uninstall hook',
-      agentInstalling: 'Installing…',
-      agentUninstalling: 'Uninstalling…',
-      agentInstalled: 'Hook is installed',
-      agentInstalledDetail: 'Installed in {path}. Current state: {state}. Running sessions: {n}.',
-      agentNotInstalled: 'Hook is not installed',
-      agentNotInstalledDetail: 'Once installed, LittleThing acts along whenever Claude Code does something (paws on the keyboard while working, a thought bubble while thinking, looks at you while it waits for your confirmation). Installing only appends a few commands to {path} and keeps every other hook — and it reports state only, never the content of your conversations.',
-      agentIdle: 'Idle',
-      agentWorking: 'Working',
-      agentThinking: 'Thinking',
-      agentWaiting: 'Waiting for you',
-      agentError: 'Something went wrong',
-      agentDone: 'Just finished',
-      agentUnsupported: 'Not available on this machine',
-      agentUnsupportedDetail: "Claude Code's settings folder was not found, or its settings file is not valid JSON — we left it untouched rather than risk breaking it.",
-      // The reason from agent_status is a machine-readable code — turn it into a sentence.
-      agentErrClaudeSettingsMissing: 'Could not find the Claude Code settings file ({path})',
-      agentErrClaudeSettingsInvalid: 'The Claude Code settings file is not valid JSON — it was left untouched so your configuration cannot break.',
-      agentErrHomeUnknown: 'Could not find the home directory, so the location of the Claude Code settings is unknown',
-      agentErrHookInstall: 'The hook could not be installed (writing ~/.claude/settings.json failed)',
-      agentFailed: 'The operation failed',
-      agentFailedDetail: '{err}'
-    }
-  };
+  // 语言：配置里可能是 'auto'（跟随系统），也可能是九种具体语言之一。
+  // 这里只存**解析完的结果**（applyLanguage() 每次重新解析一遍）；
+  // cfg.language 本身原样留着 —— 保存和 api.setLanguage 要的都是用户选的那个值，
+  // 传 'auto' 给后端，后端才会自己去读系统语言。
+  let lang: Lang = resolveLang(cfg.language);
 
-  function t(key) {
-    const table = I18N[cfg.language] || I18N.zh;
-    return table[key] || I18N.zh[key] || key;
-  }
+  // 自动更新那块在文件**后面**才初始化，而 applyLanguage() 第一次跑的时候它还没起来
+  // （const 还在暂时性死区里）。所以这里先放一个空钩子，等那边准备好了再赋值。
+  let redrawUpdate: () => void = () => {};
+
 
   // catch 拿到的是 unknown —— 把「出错的原因」变成一句能显示的话。
   const errText = (err: unknown) => String((err instanceof Error && err.message) || err || '');
@@ -333,15 +59,23 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     noX11Lib: 'stErrNoX11',
     noXtstLib: 'stErrNoXtst',
     xrecordUnavailable: 'stErrXRecord',
+    // Linux 的 evdev 后端（没有 X11 / Wayland 时走它）—— 报错代号跟 X 那套完全不一样。
+    needInputGroup: 'stErrNeedInputGroup',
+    noInputDevice: 'stErrNoInputDevice',
+    openFailed: 'stErrOpenFailed',
+    evdevNotStarted: 'stErrEvdevNotStarted',
+    noSysfs: 'stErrNoSysfs',
     // AI 编程伴侣（Claude Code）的 reason 代号。
     claudeSettingsMissing: 'agentErrClaudeSettingsMissing',
     claudeSettingsInvalid: 'agentErrClaudeSettingsInvalid',
     homeUnknown: 'agentErrHomeUnknown'
   };
-  function errorText(code) {
+  // vars：有的句子带占位符（比如 AI 伴侣那几条要填 ~/.claude 的路径），
+  // 顺手交给 t() 填掉，别让 `{path}` 原样漏到界面上。
+  function errorText(code, vars?: Record<string, string | number>) {
     if (!code) return '';
     const key = ERROR_TEXT[code];
-    return key ? t(key) : code;
+    return key ? tr(lang, key, vars) : code;
   }
 
   // ---------- 全局快捷键 ----------
@@ -353,7 +87,7 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   //    两份规则迟早会跑偏，跑偏的表现是「设置页说没问题，
   //    存进去后端却判成坏的、把配置退回默认值」——
   //    快捷键一点反应都没有，用户完全不知道发生了什么。
-  const HOTKEY_FIELDS = ['hotkeyOpenSettings', 'hotkeyTogglePet'];
+  const HOTKEY_FIELDS = ['hotkeyOpenSettings', 'hotkeyTogglePet', 'hotkeyTogglePause'];
 
   // 问后端：这个写法认不认？认的话规范串长什么样。
   // 返回 { ok, canonical, reason }，reason 只有 '' / 'bad' / 'needsModifier'。
@@ -383,11 +117,13 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
       const r = await askBackend(el.value);
       if (r.ok) {
         el.classList.remove('bad');
-        el.title = t('hotkeyHint');
+        el.title = tr(lang, 'hotkeyHint');
         el.dataset.canonical = r.canonical;
       } else {
         el.classList.add('bad');
-        el.title = t(r.reason === 'needsModifier' ? 'hotkeyNeedsModifier' : 'hotkeyBad');
+        // 记下是哪种坏法：换语言时要按同一个原因重写 title（见 applyLanguage）。
+        el.dataset.reason = r.reason || '';
+        el.title = tr(lang, r.reason === 'needsModifier' ? 'hotkeyNeedsModifier' : 'hotkeyBad');
         if (!badId) badId = id;
       }
     }
@@ -395,7 +131,7 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   }
 
   // 皮肤列表来自 assets/skins.js 的 COATS —— 设置页不再维护第二份清单。
-  // 名字优先用 I18N 里的 coat_<id>（英文界面用），没有翻译就退回 skins 里的中文名。
+  // 名字走 i18n.ts 的 coat_<id>；表里没有（以后新加的毛色还没翻译）就退回 skins 里的中文名。
   const COATS = createSkins ? createSkins().COATS : [];
 
   // 用户自己的皮肤存在 userData 目录的文件里（网页版存在 localStorage）。
@@ -409,9 +145,10 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   function coatLabel(c: any) {
     // 用户自己的皮肤没有翻译 —— 它叫什么就是什么。
     if (c.custom) return c.name || c.id;
-    const zh = I18N.zh['coat_' + c.id], en = I18N.en['coat_' + c.id];
-    if (cfg.language === 'en' && en) return en;
-    return zh || en || c.name || c.id;
+    // t() 找不到 key 时会把 key 原样吐回来，所以拿返回值跟 key 比一下就知道有没有翻译。
+    const key = 'coat_' + c.id;
+    const text = tr(lang, key);
+    return text === key ? (c.name || c.id) : text;
   }
   function renderCoats() {
     const sel = $('coat');
@@ -446,7 +183,7 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     for (const s of mine) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.title = t('customSkinEdit');
+      b.title = tr(lang, 'customSkinEdit');
       const sw = document.createElement('span');
       sw.className = 'sw';
       sw.style.background = s.fur || '#888';
@@ -466,7 +203,7 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   }
 
   function renderRanges() {
-    $('sleepMinutesVal').textContent = Number($('sleepMinutes').value) + t('minutes');
+    $('sleepMinutesVal').textContent = Number($('sleepMinutes').value) + tr(lang, 'minutes');
     $('scaleVal').textContent = Math.round(Number($('scale').value) * 100) + '%';
     $('opacityVal').textContent = Math.round(Number($('opacity').value) * 100) + '%';
     $('mouseJitterAmountVal').textContent = Math.round(Number($('mouseJitterAmount').value)) + '%';
@@ -521,15 +258,15 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
       if (hotkeyOn && !cfg.globalKeys && !cfg.globalMouse) {
         return {
           level: 'bad',
-          title: wayland ? t('stWayland') : t('stUnsupportedHotkey'),
-          detail: wayland ? t('stWaylandDetail') : t('stUnsupportedHotkeyDetail'),
+          title: wayland ? tr(lang, 'stWayland') : tr(lang, 'stUnsupportedHotkey'),
+          detail: wayland ? tr(lang, 'stWaylandDetail') : tr(lang, 'stUnsupportedHotkeyDetail'),
           action: null
         };
       }
       return {
         level: 'bad',
-        title: wayland ? t('stWayland') : t('stUnsupported'),
-        detail: wayland ? t('stWaylandDetail') : t('stUnsupportedDetail'),
+        title: wayland ? tr(lang, 'stWayland') : tr(lang, 'stUnsupported'),
+        detail: wayland ? tr(lang, 'stWaylandDetail') : tr(lang, 'stUnsupportedDetail'),
         action: null
       };
     }
@@ -554,16 +291,16 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
       if (onlyHotkey) {
         return {
           level: 'warn',
-          title: t('stNeedPermHotkey'),
-          detail: t('stNeedPermHotkeyDetail'),
-          action: { label: t('stNeedPermBtn'), kind: 'open-permission' }
+          title: tr(lang, 'stNeedPermHotkey'),
+          detail: tr(lang, 'stNeedPermHotkeyDetail'),
+          action: { label: tr(lang, 'stNeedPermBtn'), kind: 'open-permission' }
         };
       }
       return {
         level: 'warn',
-        title: inputMonitor ? t('stNeedPermInput') : t('stNeedPerm'),
-        detail: inputMonitor ? t('stNeedPermInputDetail') : t('stNeedPermDetail'),
-        action: { label: t('stNeedPermBtn'), kind: 'open-permission' }
+        title: inputMonitor ? tr(lang, 'stNeedPermInput') : tr(lang, 'stNeedPerm'),
+        detail: inputMonitor ? tr(lang, 'stNeedPermInputDetail') : tr(lang, 'stNeedPermDetail'),
+        action: { label: tr(lang, 'stNeedPermBtn'), kind: 'open-permission' }
       };
     }
 
@@ -571,9 +308,9 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     if (!st.running && st.lastError) {
       return {
         level: 'bad',
-        title: t('stFailed'),
+        title: tr(lang, 'stFailed'),
         // ⚠️ 后端给的是代号，翻译了再显示（英文界面下别冒中文）。
-        detail: errorText(st.lastError) + ' — ' + t('stFailedDetail'),
+        detail: errorText(st.lastError) + ' — ' + tr(lang, 'stFailedDetail'),
         action: null
       };
     }
@@ -585,9 +322,9 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     if (st.lastError === 'keyboardSilent') {
       return {
         level: 'warn',
-        title: t('stKeyboardSilent'),
-        detail: t('stKeyboardSilentDetail'),
-        action: { label: t('stRecheck'), kind: 'recheck' }
+        title: tr(lang, 'stKeyboardSilent'),
+        detail: tr(lang, 'stKeyboardSilentDetail'),
+        action: { label: tr(lang, 'stRecheck'), kind: 'recheck' }
       };
     }
 
@@ -601,9 +338,9 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
         (st.running && st.degraded && keysWanted && stats.mouse > 0 && stats.key === 0)) {
       return {
         level: 'warn',
-        title: t('stKeyboardBlocked'),
-        detail: t('stKeyboardBlockedDetail'),
-        action: { label: t('stRecheck'), kind: 'recheck' }
+        title: tr(lang, 'stKeyboardBlocked'),
+        detail: tr(lang, 'stKeyboardBlockedDetail'),
+        action: { label: tr(lang, 'stRecheck'), kind: 'recheck' }
       };
     }
 
@@ -611,9 +348,9 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     if (st.running && st.degraded) {
       return {
         level: 'warn',
-        title: t('stDegraded'),
-        detail: t('stDegradedDetail'),
-        action: { label: t('stRecheck'), kind: 'recheck' }
+        title: tr(lang, 'stDegraded'),
+        detail: tr(lang, 'stDegradedDetail'),
+        action: { label: tr(lang, 'stRecheck'), kind: 'recheck' }
       };
     }
 
@@ -661,9 +398,16 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   const agentBox = $('agentStatus');
   const agentTitle = $('agentStatusTitle');
   const agentDetail = $('agentStatusDetail');
-  const agentHookBtn = $('agentHookBtn');
+  // 每个客户端一行（claude / cursor / antigravity / copilot），行是现画的：
+  // 后端说有几个 target 就画几行，页面上不写死清单。
+  const agentTargetsBox = document.getElementById('agentTargets');
+  const agentPromptBtn = $('agentPromptBtn');
+  const agentPromptMsg = $('agentPromptMsg');
+  const agentPromptBox = $('agentPromptBox');
   let agentInfo: AgentStatus | null = null;  // 最近一次 agent_status 的结果
   let agentErrUntil = 0;         // 出错提示留一会儿，别被定时刷新抹掉
+  // 装 / 卸一个 hook 要写用户的配置文件，过程中别让人再点别的（会互相覆盖）。
+  let agentBusy = false;
   const AGENT_STATE_TEXT = {
     idle: 'agentIdle', working: 'agentWorking', thinking: 'agentThinking',
     waiting: 'agentWaiting', error: 'agentError', done: 'agentDone'
@@ -671,10 +415,30 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   // ⚠️ hookInstallFailed 在 ERROR_TEXT 里说的是「系统级输入监听装不上」，
   //   在 AI 伴侣这儿是另一回事 —— 所以单独覆盖，别串台。
   const AGENT_REASON_TEXT = { hookInstallFailed: 'agentErrHookInstall' };
-  function agentReasonText(code) {
+  function agentReasonText(code, path = '') {
     if (!code) return '';
     const key = AGENT_REASON_TEXT[code];
-    return key ? t(key) : errorText(code);
+    return key ? tr(lang, key, { path }) : errorText(code, { path });
+  }
+
+  // 单个客户端「为什么装不了」的那句话。
+  // Claude 的两个代号在 ERROR_TEXT 里已经有人话（带 {path}）；其余几个客户端的
+  // 代号是后端按 <key>SettingsMissing / <key>SettingsInvalid 拼出来的，
+  // 拆开按通用句子说（带上客户端名），比甩一个英文代号给用户强。
+  // 真正不认识的代号还是原样显示 —— 吞掉的话以后新加的代号就静默消失了。
+  function agentTargetReasonText(target) {
+    const code = target && target.reason ? String(target.reason) : '';
+    if (!code) return '';
+    const label = (target && target.label) || (target && target.key) || '';
+    if (code !== 'claudeSettingsMissing' && code !== 'claudeSettingsInvalid') {
+      if (/SettingsMissing$/.test(code)) {
+        return tr(lang, 'agentErrClientSettingsMissing', { client: label, path: (target && target.settingsPath) || '' });
+      }
+      if (/SettingsInvalid$/.test(code)) {
+        return tr(lang, 'agentErrClientSettingsInvalid', { client: label });
+      }
+    }
+    return agentReasonText(code, (target && target.settingsPath) || '');
   }
 
   function showAgent(level, title, detail) {
@@ -687,32 +451,162 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   }
 
   function renderAgentStatus() {
+    // 客户端那几行跟状态条一起重画（语言切换、状态刷新都走这里）。
+    renderAgentTargets();
     if (!agentBox) return;
     const info = agentInfo;
     if (!info) {
       agentBox.classList.remove('show', 'ok', 'warn', 'bad');
-      if (agentHookBtn) agentHookBtn.textContent = t('agentInstall');
       return;
     }
     if (info.supported === false) {
-      showAgent('warn', t('agentUnsupported'), t('agentUnsupportedDetail'));
+      showAgent('warn', tr(lang, 'agentUnsupported'), tr(lang, 'agentUnsupportedDetail'));
     } else if (info.installed) {
-      const state = t(AGENT_STATE_TEXT[info.state] || 'agentIdle');
+      const state = tr(lang, AGENT_STATE_TEXT[info.state] || 'agentIdle');
       const n = Number(info.sessions) || 0;
-      showAgent('ok', t('agentInstalled'),
-        fill(t('agentInstalledDetail'), { path: info.settingsPath || '', state: state, n: n }));
+      showAgent('ok', tr(lang, 'agentInstalled'),
+        tr(lang, 'agentInstalledDetail', { path: info.settingsPath || '', state: state, n: n }));
     } else {
-      const reason = fill(agentReasonText(info.reason), { path: info.settingsPath || '' });
-      showAgent('warn', t('agentNotInstalled'),
-        fill(t('agentNotInstalledDetail'), { path: info.settingsPath || '' }) +
+      const reason = agentReasonText(info.reason, info.settingsPath || '');
+      showAgent('warn', tr(lang, 'agentNotInstalled'),
+        tr(lang, 'agentNotInstalledDetail', { path: info.settingsPath || '' }) +
         (reason ? '\n' + reason : ''));
     }
-    // 装过就显示卸载，没装就显示安装。
-    if (agentHookBtn) {
-      agentHookBtn.textContent = info.installed ? t('agentUninstall') : t('agentInstall');
-      // 这台机器上装不了（找不到 ~/.claude，或者它的 settings.json 不是合法 JSON）
-      // → 按钮别给了，给了也是白给。
-      agentHookBtn.disabled = info.supported === false;
+  }
+
+  // 每个客户端一行：名字 + 设置文件路径（小字）+ 装/卸按钮。
+  // 整块现画 —— 后端 target 列表变了（以后加一个客户端）这边不用改。
+  function renderAgentTargets() {
+    const box = agentTargetsBox;
+    if (!box) return;
+    // 正在装 / 卸的时候别重建：按钮重建了，用户点的那个就丢了。
+    if (agentBusy) return;
+    box.innerHTML = '';
+    const info = agentInfo;
+    const targets = info && Array.isArray(info.targets) ? info.targets : [];
+    for (const t of targets) {
+      const row = document.createElement('div');
+      row.className = 'agent-target';
+      const who = document.createElement('div');
+      who.className = 'who';
+      const name = document.createElement('span');
+      name.textContent = t.label || t.key || '';
+      who.appendChild(name);
+      // 路径放小字：用户要能确认「它到底往哪个文件里写」。
+      if (t.settingsPath) {
+        const path = document.createElement('span');
+        path.className = 'path';
+        path.textContent = t.settingsPath;
+        who.appendChild(path);
+      }
+      const why = agentTargetReasonText(t);
+      if (why) {
+        const reason = document.createElement('span');
+        reason.className = 'why';
+        reason.textContent = why;
+        who.appendChild(reason);
+      }
+      row.appendChild(who);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      // 装过就显示卸载，没装就显示安装。
+      btn.textContent = t.installed ? tr(lang, 'agentUninstall') : tr(lang, 'agentInstall');
+      // 这台机器上装不了（找不到那个客户端、或者它的配置文件不是合法 JSON）
+      // → 按钮别给了，给了也是白给。上面那行小字已经说明了原因。
+      btn.disabled = !t.supported;
+      btn.addEventListener('click', () => { toggleAgentTarget(t.key); });
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+  }
+
+  // 装 / 卸某一个客户端。成功之后用后端返回的那份新快照重画整块。
+  async function toggleAgentTarget(key: string) {
+    if (agentBusy || !key) return;
+    const info = agentInfo;
+    const target = info && Array.isArray(info.targets) ? info.targets.find(t => t.key === key) : null;
+    if (!target || !target.supported) return;
+    const installing = !target.installed;
+    const fn = installing ? api.agentInstallHook : api.agentUninstallHook;
+    if (!fn) return;
+    agentBusy = true;
+    renderAgentTargets();   // agentBusy 的时候它不重建，这里只是保险
+    showAgent('warn', installing ? tr(lang, 'agentInstalling') : tr(lang, 'agentUninstalling'), '');
+    try {
+      // 后端装/卸完返回的就是一份新的状态快照（含每个 target 的 installed）。
+      agentInfo = (await fn(key)) || agentInfo;
+      agentErrUntil = 0;
+    } catch (err) {
+      console.error('agent: hook failed', err);
+      const msg = errText(err);
+      // 失败原因可能是代号，也可能是后端给的人话 —— 能翻就翻，翻不了原样显示。
+      agentErrUntil = performance.now() + 8000;
+      showAgent('bad', tr(lang, 'agentFailed'),
+        tr(lang, 'agentFailedDetail', { err: agentReasonText(msg) || msg }));
+    } finally {
+      agentBusy = false;
+      renderAgentStatus();
+    }
+  }
+
+  // 复制提示词：把「怎么让 AI 客户端接上小叽」的说明拷进剪贴板，
+  // 用户粘到自己的 AI 客户端里就行。写文件那种事我们不替用户干。
+  async function copyAgentPrompt() {
+    if (!api.agentPromptForAi || !agentPromptMsg) return;
+    agentPromptMsg.textContent = '';
+    let text = '';
+    try {
+      text = String((await api.agentPromptForAi(lang)) || '');
+    } catch (err) {
+      console.error('agent: prompt failed', err);
+      agentPromptMsg.textContent = tr(lang, 'agentPromptFailed', { err: errText(err) });
+      return;
+    }
+    if (!text) {
+      agentPromptMsg.textContent = tr(lang, 'agentPromptCopyFailed');
+      return;
+    }
+    if (await writeClipboard(text)) {
+      agentPromptMsg.textContent = tr(lang, 'agentPromptCopied');
+      if (agentPromptBox) agentPromptBox.hidden = true;
+    } else {
+      // 剪贴板拿不到（权限、或者跑在浏览器里）→ 把提示词摆出来让人自己选中复制。
+      // 总比弹一句「复制失败」然后什么都不给强。
+      if (agentPromptBox) {
+        agentPromptBox.value = text;
+        agentPromptBox.hidden = false;
+      }
+      agentPromptMsg.textContent = tr(lang, 'agentPromptCopyFailed');
+    }
+  }
+
+  // 先走新接口（navigator.clipboard，需要安全上下文），不行再退回老办法
+  // （隐藏 textarea + execCommand）。WebView 里两条路都可能断，所以最后返回 false
+  // 让调用方把文本显示出来。
+  async function writeClipboard(text: string) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (err) {
+      // 继续走老办法。
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      // 不能 display:none —— 那样选不中，execCommand 会直接返回 false。
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (err) {
+      return false;
     }
   }
 
@@ -725,7 +619,7 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
       agentInfo = null;
       const msg = errText(err);
       agentErrUntil = performance.now() + 8000;
-      showAgent('bad', t('agentFailed'), fill(t('agentFailedDetail'), { err: msg }));
+      showAgent('bad', tr(lang, 'agentFailed'), tr(lang, 'agentFailedDetail', { err: msg }));
       return null;
     }
     // 出错提示还在屏幕上就别急着覆盖它。
@@ -734,31 +628,8 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     return agentInfo;
   }
 
-  if (agentHookBtn) {
-    agentHookBtn.addEventListener('click', async () => {
-      // 平台不支持就别试了（后端也会失败，白白报错）。
-      if (!agentInfo || agentInfo.supported === false) return;
-      const installing = !(agentInfo && agentInfo.installed);
-      const fn = installing ? api.agentInstallHook : api.agentUninstallHook;
-      if (!fn) return;
-      agentHookBtn.disabled = true;
-      showAgent('warn', installing ? t('agentInstalling') : t('agentUninstalling'), '');
-      try {
-        // 后端装/卸完返回的就是一份新的状态快照。
-        agentInfo = await fn() || agentInfo;
-        agentErrUntil = 0;
-        renderAgentStatus();
-      } catch (err) {
-        console.error('agent: hook failed', err);
-        const msg = errText(err);
-        // 失败原因可能是代号，也可能是后端给的人话 —— 能翻就翻，翻不了原样显示。
-        await refreshAgentStatus();
-        agentErrUntil = performance.now() + 8000;
-        showAgent('bad', t('agentFailed'),
-          fill(t('agentFailedDetail'), { err: agentReasonText(msg) || msg }));
-        if (agentHookBtn) agentHookBtn.disabled = false;
-      }
-    });
+  if (agentPromptBtn) {
+    agentPromptBtn.addEventListener('click', () => { copyAgentPrompt(); });
   }
 
   // 状态是活的（Claude Code 随时在动），所以定期拉一次。
@@ -767,18 +638,429 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     setInterval(refreshAgentStatus, 3000);
   }
 
-  function applyLanguage() {
-    document.documentElement.lang = cfg.language === 'en' ? 'en' : 'zh-CN';
-    document.title = t('title');
-    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(el => {
-      el.textContent = t(el.dataset.i18n);
+  // ---------- 窗口：显示器绑定 / 帧率 / 全屏退让 / 穿透锁定 / 暂停监听 ----------
+  //
+  // 显示器下拉框是**现填**的：机器上接了几台、哪台是主屏，只有后端知道。
+  const monitorSel = $('monitor');
+  // 记住上一次问到的列表：换语言时要按同一批数据重画一次（标签里有分辨率和「主」字）。
+  let monitorList: MonitorInfo[] = [];
+
+  function renderMonitorOptions() {
+    const sel = monitorSel;
+    if (!sel) return;
+    // 用户选的那个值原样保留（保存时也要原样交回去）。
+    const wanted = String(cfg.monitor || 'free');
+    sel.innerHTML = '';
+    const add = (value: string, text: string, disabled = false) => {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = text;
+      opt.disabled = disabled;
+      sel.appendChild(opt);
+      return opt;
+    };
+    add('free', tr(lang, 'monitorFree'));
+    add('primary', tr(lang, 'monitorPrimary'));
+    let found = wanted === 'free' || wanted === 'primary';
+    for (const m of monitorList) {
+      // 后端给的 index 从 0 开始，给人看的时候 +1（「显示器 1」）。
+      const n = Number(m.index) + 1;
+      const size = `${m.width}×${m.height}`;
+      add(String(m.index), m.primary
+        ? tr(lang, 'monitorOptionPrimary', { n: n, size: size })
+        : tr(lang, 'monitorOption', { n: n, size: size }));
+      if (String(m.index) === wanted) found = true;
+    }
+    // 配置里绑的那台显示器现在不在（拔了线 / 换了扩展坞）→ 补一条 disabled 的
+    // 「未连接」上去。⚠️ 不补的话保存时读到的值会被浏览器悄悄改成第一项，
+    // 用户插回显示器就发现绑定没了 —— 这种静默改动最难查。
+    if (!found) {
+      const n = Number(wanted) + 1;
+      add(wanted, tr(lang, 'monitorMissing', { n: Number.isFinite(n) && n > 0 ? n : wanted }), true);
+    }
+    sel.value = wanted;
+  }
+
+  async function refreshMonitors() {
+    if (!monitorSel || typeof api.getMonitors !== 'function') return;
+    try {
+      const list = await api.getMonitors();
+      monitorList = Array.isArray(list) ? list : [];
+    } catch (err) {
+      // 拿不到就只留「自由摆放 / 主显示器」两条：绑定功能照旧能用，
+      // 只是选不了具体哪一台。
+      console.error('settings: monitors failed', err);
+      monitorList = [];
+    }
+    renderMonitorOptions();
+  }
+
+  // ---------- 管理员（仅 Windows）----------
+  //
+  // ⚠️ 整组默认 hidden，只有后端说「这台机器支持以管理员身份重启」才显示。
+  //   Linux / macOS 上没有计划任务那套东西，摆出来只会让人点了没反应。
+  const adminGroup = document.getElementById('adminGroup');
+  const relaunchBtn = $('relaunchAdmin');
+  const adminRunning = $('adminRunning');
+  const adminMsg = $('adminMsg');
+  let elevated = false;
+
+  function renderAdmin() {
+    // 已经提权跑着的时候「以管理员身份重启」没意义（点了还是它自己），
+    // 换成一句「已以管理员身份运行」。
+    if (relaunchBtn) relaunchBtn.hidden = elevated;
+    if (adminRunning) adminRunning.hidden = !elevated;
+  }
+
+  async function refreshElevatedStatus() {
+    if (!adminGroup || typeof api.getElevatedStatus !== 'function') return;
+    try {
+      const st = await api.getElevatedStatus();
+      elevated = !!(st && st.elevated);
+      adminGroup.hidden = !(st && st.supported);
+    } catch (err) {
+      console.error('settings: elevated status failed', err);
+      adminGroup.hidden = true;
+    }
+    renderAdmin();
+  }
+
+  if (relaunchBtn) {
+    relaunchBtn.addEventListener('click', async () => {
+      if (adminMsg) adminMsg.textContent = '';
+      try {
+        // 成功的话进程会被新起的提权实例顶掉，这个窗口直接没了 ——
+        // 所以后面不用再管界面。
+        await api.relaunchAdmin();
+      } catch (err) {
+        console.error('settings: relaunch admin failed', err);
+        // UAC 被取消是最常见的失败。把原因说出来，别让人以为程序死了。
+        if (adminMsg) adminMsg.textContent = tr(lang, 'adminFailed', { err: errText(err) });
+      }
     });
-    $('language').value = cfg.language;
+  }
+
+  // ---------- MCP server ----------
+  //
+  // ⚠️ 开关是「点保存才生效」的：后端在 apply_config 里才起 / 停服务。
+  //   所以这里不自己拉服务，只把后端现在报的地址显示出来。
+  const mcpAddress = $('mcpAddress');
+  let mcpAddr = '';
+
+  function renderMcpAddress() {
+    if (!mcpAddress) return;
+    mcpAddress.textContent = mcpAddr ? tr(lang, 'mcpAddress', { addr: mcpAddr }) : '';
+  }
+
+  async function refreshMcpStatus() {
+    if (!mcpAddress || typeof api.getMcpStatus !== 'function') return;
+    try {
+      const st = await api.getMcpStatus();
+      mcpAddr = (st && st.address) || '';
+    } catch (err) {
+      console.error('settings: mcp status failed', err);
+      mcpAddr = '';
+    }
+    renderMcpAddress();
+  }
+
+  // ---------- macOS 工具 ----------
+  //
+  // ⚠️ 整组只在 macOS 上显示：重新连接 / 重置权限在别的系统上全是空操作
+  //   （那边没有「输入监控 / 辅助功能」这回事），摆出来只会让人点了没反应。
+  const IS_MAC = /Mac/i.test(navigator.userAgent);
+  const macGroup = document.getElementById('macGroup');
+  const macDiag = $('macDiag');
+  const macMsgBox = $('macMsgBox');
+  const macMsg = $('macMsg');
+  const macReconnectBtn = $('macReconnect');
+  const macResetBtn = $('macResetPerms');
+  const macRemapList = $('macRemapList');
+  const macRemapAdd = $('macRemapAdd');
+  const macRemapLearn = $('macRemapLearn');
+  const macRemapMsg = $('macRemapMsg');
+
+  // 后端见过的键盘类型（device 就是这些数字之一，或者 'all'）。
+  let seenKeyboards: number[] = [];
+  // 正在编辑的规则草稿。改下拉框只动这份数据，保存时再统一清理
+  // （去空行、去重、截断）—— 清理规则跟 sanitize.rs 的 to_remap_rules 对齐。
+  let remapDraft: MacRemapRule[] = [];
+  // 最多 32 条：后端 sanitize 也是取前 32 条，多了会被静默丢掉，
+  // 还不如在界面上就说清楚。
+  const REMAP_MAX = 32;
+  // from / to 的取值：跟 src-tauri/src/mac_remap.rs 的 Phys / Target 名字一一对应，
+  // ⚠️ 别自己改这里的字符串，后端按名字认。
+  const REMAP_FROM = ['LeftCommand', 'RightCommand', 'LeftControl', 'RightControl',
+    'LeftOption', 'RightOption', 'LeftShift', 'RightShift', 'CapsLock'];
+  const REMAP_TO = ['Meta', 'Control', 'Alt', 'Shift', 'CapsLock', 'None'];
+
+  function optionEl(value: string, text: string) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = text;
+    return opt;
+  }
+
+  function setMacMsg(level: string, text: string) {
+    if (!macMsgBox) return;
+    macMsgBox.classList.add('show');
+    macMsgBox.classList.remove('ok', 'warn', 'bad');
+    if (level) macMsgBox.classList.add(level);
+    if (macMsg) macMsg.textContent = text || '';
+  }
+
+  // 一行里的「从哪颗键」/「改成什么」下拉框。
+  // 带一条空的「请选择」：新加的一行还没选，得有个地方摆着。
+  function makeRemapSelect(values: string[], keyOf: (v: string) => string,
+    current: string, labelKey: string, onPick: (v: string) => void) {
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', tr(lang, labelKey));
+    sel.appendChild(optionEl('', tr(lang, 'macRemapPick')));
+    for (const v of values) sel.appendChild(optionEl(v, tr(lang, keyOf(v))));
+    sel.value = values.includes(current) ? current : '';
+    sel.addEventListener('change', () => onPick(sel.value));
+    return sel;
+  }
+
+  function makeDeviceSelect(rule: MacRemapRule) {
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', tr(lang, 'macRemapDevice'));
+    sel.appendChild(optionEl('all', tr(lang, 'macRemapAllKeyboards')));
+    const values: string[] = [];
+    for (const n of seenKeyboards) {
+      values.push(String(n));
+      sel.appendChild(optionEl(String(n), tr(lang, 'macRemapDeviceOption', { n: n })));
+    }
+    // 草稿里绑了一块现在没见过的键盘（比如重启前学到的、现在拔了）→
+    // 也补一条上去，不然保存时这个值会被浏览器悄悄改成第一项。
+    const cur = String(rule.device || 'all');
+    if (cur !== 'all' && !values.includes(cur)) {
+      sel.appendChild(optionEl(cur, tr(lang, 'macRemapDeviceOption', { n: cur })));
+    }
+    sel.value = cur;
+    sel.addEventListener('change', () => { rule.device = sel.value; });
+    return sel;
+  }
+
+  function renderRemapRows() {
+    const box = macRemapList;
+    if (!box) return;
+    box.innerHTML = '';
+    remapDraft.forEach(rule => {
+      const row = document.createElement('div');
+      row.className = 'macremap-row';
+      row.appendChild(makeDeviceSelect(rule));
+      row.appendChild(makeRemapSelect(REMAP_FROM, v => 'macKey' + v, String(rule.from || ''),
+        'macRemapFrom', v => { rule.from = v; }));
+      row.appendChild(makeRemapSelect(REMAP_TO, v => 'macTarget' + v, String(rule.to || ''),
+        'macRemapTo', v => { rule.to = v; }));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = tr(lang, 'macRemapDelete');
+      del.addEventListener('click', () => {
+        const i = remapDraft.indexOf(rule);
+        if (i >= 0) remapDraft.splice(i, 1);
+        renderRemapRows();
+      });
+      row.appendChild(del);
+      box.appendChild(row);
+    });
+  }
+
+  function addRemapRow(rule?: MacRemapRule) {
+    if (!macRemapList) return;
+    if (remapDraft.length >= REMAP_MAX) {
+      if (macRemapMsg) macRemapMsg.textContent = tr(lang, 'macRemapFull');
+      return;
+    }
+    remapDraft.push(rule || { device: 'all', from: '', to: '' });
+    if (macRemapMsg) macRemapMsg.textContent = '';
+    renderRemapRows();
+  }
+
+  // 保存前清理：规则跟 sanitize.rs 的 to_remap_rules 对齐 ——
+  //   1. from / to 有空的丢掉（新加还没选的行）；
+  //   2. 同一块键盘的同一颗键只留**最后**一条（后到的覆盖前面的）；
+  //   3. 最多 REMAP_MAX 条。
+  function collectRemap(): MacRemapRule[] {
+    const out: MacRemapRule[] = [];
+    for (const r of remapDraft) {
+      const device = String(r.device || 'all');
+      const from = String(r.from || '');
+      const to = String(r.to || '');
+      if (!from || !to) continue;
+      const dup = out.findIndex(x => x.device === device && x.from === from);
+      if (dup >= 0) out.splice(dup, 1);
+      out.push({ device: device, from: from, to: to });
+      if (out.length >= REMAP_MAX) break;
+    }
+    return out;
+  }
+
+  // 诊断：两个授权各自有没有给 + 后端到现在见过哪些键盘。
+  async function refreshMacDiag() {
+    if (!macDiag) return;
+    if (typeof api.getInputDiagnostic !== 'function') {
+      macDiag.textContent = tr(lang, 'macDiagNone');
+      return;
+    }
+    let d: InputDiagnostic | null = null;
+    try {
+      d = await api.getInputDiagnostic();
+    } catch (err) {
+      console.error('settings: input diagnostic failed', err);
+      macDiag.textContent = tr(lang, 'macDiagFailed', { err: errText(err) });
+      return;
+    }
+    if (!d) {
+      macDiag.textContent = tr(lang, 'macDiagNone');
+      return;
+    }
+    seenKeyboards = Array.isArray(d.keyboardTypes)
+      ? d.keyboardTypes.map(Number).filter(n => Number.isFinite(n))
+      : [];
+    const line = (key: string, ok: boolean) => tr(lang, key) + ': ' + tr(lang, ok ? 'macGranted' : 'macDenied');
+    macDiag.textContent = [
+      line('macListen', !!d.listen),
+      line('macAccessibility', !!d.accessibility),
+      // 键盘类型直接给数字：这不是给人读的，是给下面「哪块键盘」下拉框用的。
+      tr(lang, 'macKeyboards') + ': ' +
+        (seenKeyboards.length ? seenKeyboards.join(', ') : tr(lang, 'macNoKeyboard'))
+    ].join('\n');
+    // 键盘列表变了 → 规则里的「哪块键盘」得跟着多几项。
+    renderRemapRows();
+  }
+
+  if (macGroup) macGroup.hidden = !IS_MAC;
+
+  if (IS_MAC && macGroup) {
+    remapDraft = Array.isArray(cfg.macRemap)
+      ? cfg.macRemap.map(r => ({ device: String((r && r.device) || 'all'), from: String((r && r.from) || ''), to: String((r && r.to) || '') }))
+      : [];
+    renderRemapRows();
+    refreshMacDiag();
+
+    if (macReconnectBtn) {
+      macReconnectBtn.addEventListener('click', async () => {
+        try {
+          if (api.reconnectInput) await api.reconnectInput();
+        } catch (err) {
+          console.error('settings: reconnect input failed', err);
+          setMacMsg('bad', tr(lang, 'macReconnectFailed', { err: errText(err) }));
+          return;
+        }
+        await refreshMacDiag();
+        setMacMsg('ok', tr(lang, 'macReconnectDone'));
+      });
+    }
+
+    if (macResetBtn) {
+      macResetBtn.addEventListener('click', async () => {
+        if (!api.resetInputPermissions) return;
+        // ⚠️ 这个会把「输入监控 / 辅助功能」的授权整个抹掉，用户得重新去系统设置里给一遍。
+        //   所以先问一句，别手滑点掉。
+        if (!window.confirm(tr(lang, 'macResetConfirm'))) return;
+        try {
+          const text = String((await api.resetInputPermissions()) || '');
+          setMacMsg('warn', tr(lang, 'macResetDone', { text: text }));
+          await refreshMacDiag();
+        } catch (err) {
+          console.error('settings: reset permissions failed', err);
+          setMacMsg('bad', tr(lang, 'macResetFailed', { err: errText(err) }));
+        }
+      });
+    }
+
+    if (macRemapAdd) {
+      macRemapAdd.addEventListener('click', () => addRemapRow());
+    }
+
+    if (macRemapLearn) {
+      macRemapLearn.addEventListener('click', async () => {
+        if (!api.learnModifier) return;
+        if (remapDraft.length >= REMAP_MAX) {
+          if (macRemapMsg) macRemapMsg.textContent = tr(lang, 'macRemapFull');
+          return;
+        }
+        if (macRemapMsg) macRemapMsg.textContent = tr(lang, 'macRemapLearning');
+        try {
+          // 后端开始等下一颗修饰键；学到了会推 input:learned（下面的 onLearnedModifier）。
+          await api.learnModifier(true);
+        } catch (err) {
+          console.error('settings: learn modifier failed', err);
+          if (macRemapMsg) macRemapMsg.textContent = tr(lang, 'macDiagFailed', { err: errText(err) });
+        }
+      });
+    }
+
+    if (typeof api.onLearnedModifier === 'function') {
+      api.onLearnedModifier(async () => {
+        if (!api.getLearnedModifier) return;
+        let got: LearnedModifier | null = null;
+        try {
+          got = await api.getLearnedModifier();
+        } catch (err) {
+          console.error('settings: learned modifier failed', err);
+          got = null;
+        }
+        if (!got || !got.from) {
+          if (macRemapMsg) macRemapMsg.textContent = '';
+          return;
+        }
+        // 学到的那颗键预填进一行新规则：键盘、from 都填好，to 留给用户自己选。
+        addRemapRow({ device: String(got.device || 'all'), from: String(got.from), to: '' });
+      });
+    }
+  }
+
+  // 语言下拉框的选项由 LANG_OPTIONS 生成（settings.html 里不再写死 option）：
+  // 以后加一种语言只改 i18n.ts，不用再动 HTML。
+  function renderLanguageOptions() {
+    const sel = $('language');
+    if (!sel) return;
+    sel.innerHTML = '';
+    for (const o of LANG_OPTIONS) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      // 'auto' 那一条的文案跟着界面语言走（跟随系统 / Auto / …），
+      // 其余是各语言自己的名字（English / 日本語 / …），不翻译。
+      opt.textContent = o.value === 'auto' ? tr(lang, 'langAuto') : o.label;
+      sel.appendChild(opt);
+    }
+    // 配置里的值要是页面上不认识（比如很老的配置），显示上退回「跟随系统」——
+    // 但**不改 cfg 本身**，保存时还是原样交给后端去兜底。
+    sel.value = LANG_OPTIONS.some(o => o.value === cfg.language) ? cfg.language : 'auto';
+  }
+
+  function applyLanguage() {
+    // 语言每次都重新解析一遍：用户可能在窗口开着的时候改了系统语言，
+    // 「跟随系统」得跟上。cfg.language 本身不动（那是用户选的值）。
+    lang = resolveLang(cfg.language);
+    document.documentElement.lang = HTML_LANG[lang];
+    document.title = tr(lang, 'title');
+    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(el => {
+      el.textContent = tr(lang, el.dataset.i18n || '');
+    });
+    renderLanguageOptions();
+    // 快捷键输入框的 title 是校验时写进去的（好 / 坏两种），
+    // 换语言得按**当时的原因**重写一遍，不然会留着上一门语言的提示。
+    HOTKEY_FIELDS.forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      el.title = el.classList.contains('bad')
+        ? tr(lang, el.dataset.reason === 'needsModifier' ? 'hotkeyNeedsModifier' : 'hotkeyBad')
+        : tr(lang, 'hotkeyHint');
+    });
     renderCoats();     // 皮肤名也要跟着语言变
     renderMySkins();
     renderRanges();
     renderInputStatus();
     renderAgentStatus();   // AI 伴侣那块也要跟着语言变
+    renderMonitorOptions();  // 显示器选项里的「主显示器 / 显示器 N」也要跟着变
+    renderMcpAddress();
+    renderAdmin();
+    renderRemapRows();       // 规则行的下拉框里全是文案
+    redrawUpdate();        // 「检查更新」那块同理（没显示过就什么都不做）
   }
 
   // ---------- 界面风格（液态玻璃 / 卡通涂鸦） ----------
@@ -848,6 +1130,30 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'floatNotes', 'debug']
     .forEach(id => { $(id).checked = !!cfg[id]; });
 
+  // 新增的几个开关单独一份清单：初始化和保存各用一次，
+  // 放一起是为了以后加开关只改一处（跟上面那批一个路子）。
+  const NEW_CHECKS = ['fullscreenYield', 'clickThroughLock', 'pauseOnAnticheat', 'autostartAdmin', 'mcpEnabled'];
+  NEW_CHECKS.forEach(id => {
+    const el = $(id);
+    if (el) el.checked = !!cfg[id];
+  });
+
+  // 键盘配列 / 朝向 / 帧率：值本身就是配置里的字符串（'65' / 'cat' / 'auto'）。
+  ['keyboardLayout', 'keyboardFacing', 'fpsCap'].forEach(id => {
+    const el = $(id);
+    if (el) el.value = String(cfg[id] || '');
+  });
+
+  // 显示器选项、提权状态、MCP 地址都要问后端才知道（都是异步的，回来再画）。
+  refreshMonitors();
+  refreshElevatedStatus();
+  refreshMcpStatus();
+  // 用户换了绑定之后 cfg.monitor 要跟上：换语言会按 cfg 重画整个下拉框，
+  // 不跟上的话刚选的那台会被重画回旧值。
+  if (monitorSel) {
+    monitorSel.addEventListener('change', () => { cfg.monitor = monitorSel.value; });
+  }
+
   const ranges = ['sleepMinutes', 'scale', 'opacity'];
   ranges.forEach(id => {
     $(id).value = cfg[id];
@@ -866,7 +1172,7 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     const el = $(id);
     if (!el) return;
     el.value = cfg[id] || '';
-    el.title = t('hotkeyHint');
+    el.title = tr(lang, 'hotkeyHint');
     el.dataset.canonical = el.value;
   });
   // 用户改完（失焦）再验一次 —— 边打字边问后端太吵。
@@ -925,9 +1231,17 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   }
 
   $('language').addEventListener('change', e => {
-    cfg.language = (e.target as HTMLSelectElement).value === 'en' ? 'en' : 'zh';
+    // 存的是用户选的那个值（可能是 'auto'）—— 后端自己也认，
+    // 传 'auto' 过去它才会去读系统语言；这里不能传解析后的结果。
+    cfg.language = (e.target as HTMLSelectElement).value;
     applyLanguage();
     api.setLanguage(cfg.language);
+    // 「跟随系统」时再把**解析完**的语言报给后端一次：托盘和窗口标题是后端画的，
+    // 它自己读不到 webview 的语言（navigator.language 才是准的）。
+    // 只报具体语言，不报 'auto' —— 后端要的是能直接用的那个值。
+    if (cfg.language === 'auto' && api.reportLanguage) {
+      api.reportLanguage(resolveLang('auto'));
+    }
   });
 
   ranges.forEach(id => {
@@ -1030,6 +1344,22 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     });
     // 躁动强度：滑杆 0..100 → 配置 0..1。
     next.mouseJitterAmount = Math.max(0, Math.min(100, Number($('mouseJitterAmount').value) || 0)) / 100;
+    // 新增的开关 / 下拉框。
+    NEW_CHECKS.forEach(id => {
+      const el = $(id);
+      if (el) next[id] = el.checked;
+    });
+    ['keyboardLayout', 'keyboardFacing', 'fpsCap'].forEach(id => {
+      const el = $(id);
+      if (el) next[id] = el.value;
+    });
+    // 显示器绑定：读下拉框的当前值。
+    // ⚠️ 那条 disabled 的「未连接」也在选项里，所以读到的还是用户原来绑的那台，
+    //    不会被悄悄重置成「自由摆放」。
+    if (monitorSel) next.monitor = monitorSel.value;
+    // 修饰键重映射：只在 macOS 上编辑；别的系统保持配置里原来的值不动
+    // （页面上根本没画那几行）。
+    if (IS_MAC) next.macRemap = collectRemap();
     api.saveConfig(next);
     // ⚠️ cfg 必须跟着更新 —— 它是设置页唯一的「当前值」。
     //    不更新的话，用户刚勾上「全局键盘跟随」，
@@ -1055,20 +1385,30 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   const updateCheckBtn = $('updateCheck');
   let updateInfo: UpdateInfo | null = null;
 
-  function showUpdate(level: string, title: string, detail?: string, installLabel?: string) {
+  // showUpdate 收的是「怎么算出这句话」的闭包，不是算好的句子：
+  // 换语言时 applyLanguage() 把同一个闭包再跑一遍就能重画，
+  // 不然提示条上会一直留着上一门语言的话。
+  type UpdateText = { title: string; detail: string; install?: string };
+  let updateShown: { level: string; build: () => UpdateText } | null = null;
+
+  function showUpdate(level: string, build: () => UpdateText) {
     if (!updateBox) return;
+    updateShown = { level, build };
+    const text = build();
     updateBox.classList.add('show');
     updateBox.classList.remove('ok', 'warn', 'bad');
     if (level) updateBox.classList.add(level);
-    updateTitle.textContent = title;
-    updateDetail.textContent = detail || '';
-    if (installLabel) {
+    updateTitle.textContent = text.title;
+    updateDetail.textContent = text.detail || '';
+    if (text.install) {
       updateInstallBtn.hidden = false;
-      updateInstallBtn.textContent = installLabel;
+      updateInstallBtn.textContent = text.install;
     } else {
       updateInstallBtn.hidden = true;
     }
   }
+  // 挂到文件前面那个空钩子上（见 redrawUpdate 的声明）。
+  redrawUpdate = () => { if (updateShown) showUpdate(updateShown.level, updateShown.build); };
 
   function fmtBytes(n: number | null | undefined): string {
     if (n === null || n === undefined) return '';
@@ -1077,36 +1417,43 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
     return (n / 1024 / 1024).toFixed(1) + ' MB';
   }
 
-  // 文案里的 {v}、{done} 这种占位符。
-  function fill(text: string, vars?: Record<string, unknown>) {
-    return String(text || '').replace(/\{(\w+)\}/g, (m, k) =>
-      (vars && vars[k] !== undefined && vars[k] !== null) ? String(vars[k]) : m);
-  }
-
   async function checkUpdate() {
     if (!api.checkUpdate || !updateCheckBtn) return;
     updateInstallBtn.hidden = true;
     updateInfo = null;
     updateCheckBtn.disabled = true;
-    showUpdate('warn', t('updateChecking'), '');
+    showUpdate('warn', () => ({ title: tr(lang, 'updateChecking'), detail: '' }));
     try {
       const info = await api.checkUpdate();
       updateInfo = info || null;
       if (!info || !info.supported) {
-        showUpdate('warn', t('updateUnsupported'), t('updateUnsupportedDetail'));
+        showUpdate('warn', () => ({
+          title: tr(lang, 'updateUnsupported'),
+          detail: tr(lang, 'updateUnsupportedDetail')
+        }));
       } else if (!info.available) {
-        showUpdate('ok', t('updateUpToDate'),
-          fill(t('updateUpToDateDetail'), { v: info.current_version }));
+        showUpdate('ok', () => ({
+          title: tr(lang, 'updateUpToDate'),
+          // 后端没给版本号就留空，别把 "undefined" 印到界面上。
+          detail: tr(lang, 'updateUpToDateDetail', { v: info.current_version ?? '' })
+        }));
       } else {
-        const notes = String(info.notes || '').trim();
-        const detail = fill(t('updateAvailableDetail'), { v: info.version });
-        showUpdate('warn', t('updateAvailable'),
-          notes ? detail + '\n\n' + t('updateNotes') + '\n' + notes : detail,
-          t('updateInstall'));
+        showUpdate('warn', () => {
+          const notes = String(info.notes || '').trim();
+          const detail = tr(lang, 'updateAvailableDetail', { v: info.version });
+          return {
+            title: tr(lang, 'updateAvailable'),
+            detail: notes ? detail + '\n\n' + tr(lang, 'updateNotes') + '\n' + notes : detail,
+            install: tr(lang, 'updateInstall')
+          };
+        });
       }
     } catch (err) {
       console.error('update: check failed', err);
-      showUpdate('bad', t('updateFailed'), t('updateFailedDetail'));
+      showUpdate('bad', () => ({
+        title: tr(lang, 'updateFailed'),
+        detail: tr(lang, 'updateFailedDetail')
+      }));
     } finally {
       updateCheckBtn.disabled = false;
     }
@@ -1117,15 +1464,18 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   if (updateInstallBtn) {
     updateInstallBtn.addEventListener('click', async () => {
       updateInstallBtn.disabled = true;
-      showUpdate('warn', t('updateDownloading'), '');
+      showUpdate('warn', () => ({ title: tr(lang, 'updateDownloading'), detail: '' }));
       try {
         await api.installUpdate();
         // Windows 上装完程序自己退出了，走不到这行；
         // macOS 上后端会重启小叽。留一句提示算是兜底。
-        showUpdate('ok', t('updateInstalled'), '');
+        showUpdate('ok', () => ({ title: tr(lang, 'updateInstalled'), detail: '' }));
       } catch (err) {
         console.error('update: install failed', err);
-        showUpdate('bad', t('updateFailed'), t('updateFailedDetail'));
+        showUpdate('bad', () => ({
+          title: tr(lang, 'updateFailed'),
+          detail: tr(lang, 'updateFailedDetail')
+        }));
         updateInstallBtn.disabled = false;
       }
     });
@@ -1136,8 +1486,10 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
       if (!p || !p.downloaded) return;
       const done = fmtBytes(p.downloaded);
       const total = p.total ? ' / ' + fmtBytes(p.total) : '';
-      showUpdate('warn', t('updateDownloading'),
-        fill(t('updateDownloadingDetail'), { done, total }));
+      showUpdate('warn', () => ({
+        title: tr(lang, 'updateDownloading'),
+        detail: tr(lang, 'updateDownloadingDetail', { done, total })
+      }));
     });
   }
 
@@ -1149,7 +1501,15 @@ import type { AgentStatus, HotkeyCheck, PetConfig, UpdateInfo } from './bridge';
   }
 
   // 当前版本号 —— 配置里没有这个字段，前端自己不知道跑的是哪一版。
+  // 包一层 Promise.resolve：桥接层给的是字符串，别的宿主（演示页 / 测试桩）
+  // 可能给 Promise，两种都别把 "[object Promise]" 显示到界面上。
   if (api.getAppVersion && $('updateCurrent')) {
-    $('updateCurrent').textContent = api.getAppVersion() || '—';
+    Promise.resolve(api.getAppVersion())
+      .then(v => {
+        $('updateCurrent').textContent = String(v || '') || '—';
+      })
+      .catch(() => {
+        $('updateCurrent').textContent = '—';
+      });
   }
 })();

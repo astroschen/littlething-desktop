@@ -39,6 +39,12 @@ export interface CatOptions {
   stillEyes?: boolean;
   /** 第一帧真的画出来之后调用一次（启动自检 / 冒烟测试用）。 */
   onFirstFrame?: () => void;
+  /** 键盘布局：65%（默认）/ 98 键 / 108 键全尺寸。 */
+  keyboardLayout?: '65' | '98' | '108';
+  /** 键盘面朝谁：'cat'（默认，数字排在靠近镜头一侧）/ 'viewer'（转 180°，数字排在里侧）。 */
+  keyboardFacing?: 'cat' | 'viewer';
+  /** 帧率上限：'auto'（默认，60 忙 / 30 闲 / 15 深闲）/ '60'（始终 60）/ '30'（最多 30）。 */
+  fpsCap?: 'auto' | '60' | '30';
 }
 
 export function createCat(host: HTMLElement, options: CatOptions = {}) {
@@ -59,8 +65,10 @@ interface KeyCap {
   label: string;
   mesh: THREE.Mesh;
   base: THREE.Color;
-  /** 相对键盘中心的 x 偏移（换左右手布局时用它重算位置）。 */
+  /** 板子自身坐标里的 x / z 偏移（换朝向、换左右手布局时用它重算世界坐标）。 */
   ox: number;
+  oz: number;
+  /** 世界坐标 —— 前爪落点、命中判定、标签气泡读的都是它。 */
   x: number;
   z: number;
   down: boolean;
@@ -160,6 +168,18 @@ interface CatState {
   blinkUntil: number;
   happyUntil: number;
   bounceAt: number;
+  /** triggerAction 触发的几种限时反应（到点自己消，帧里按它们叠加姿态）。 */
+  /** 装的怒意：到点之前怒意直接顶满，不看打字速率。 */
+  angryUntil: number;
+  /** 晕：头慢慢画圈。 */
+  dizzyAt: number;
+  /** 好奇：先甩一下耳朵（curiousAt），再歪头到 curiousUntil。 */
+  curiousAt: number;
+  curiousUntil: number;
+  /** 挠下巴：抬头 + 眯眼。 */
+  chinUntil: number;
+  /** 替 triggerAction('pet') 记的松手时刻（用户自己摸头不走这里）。 */
+  petEndAt: number;
   act: string | null;
   actUntil: number;
   nextAct: number;
@@ -279,43 +299,132 @@ const deskMat = flat('#e9ebb6'), deskEdge = flat('#1c1d1a');
 const desk = new THREE.Mesh(new THREE.BoxGeometry(40, 0.4, 7), deskMat); desk.position.set(0, -0.2, 1.2); scene.add(desk); desk.visible = false;
 const horizon = new THREE.Mesh(new THREE.BoxGeometry(40, 0.05, 0.05), deskEdge); horizon.position.set(0, 0.0, -2.3); scene.add(horizon); horizon.visible = false;
 
-const ROWS: [string, number, string][][] = [
+/* ---------- 键盘布局数据 ----------
+ *
+ * 每颗键是 `[code, 宽度(u), 标签, 跨几排]`：
+ *   code —— Rust 全局钩子发来的那套名字（KeyA / Digit1 / Backquote / Escape / F1 /
+ *           Numpad0 …）。认不出的 code 只是永远不亮，不影响别的。
+ *   空位 —— `['', 宽度, '']`：只占宽度、不建键帽（真键盘上键与键之间的缝）。
+ *   跨排 —— 第四项。数字小键盘的「+」和「回车」在真键盘上占两排高。
+ *
+ * 每排的宽度加起来必须相等（三张表都是），键托的宽高是从排布数据算出来的，
+ * 不再写死 15 / 5。板子越宽每格就越小 —— 窗口只有 420×360，总宽得留在原来的
+ * 2.7 附近：65% 正好 2.7（保持不变），98 是 2.85，108 是 2.82。
+ */
+type KeySlot = [code: string, width: number, label: string, rowSpan?: number];
+const ROWS: KeySlot[][] = [
   [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫']],
   [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\']],
   [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎']],
   [['ShiftLeft',2.25,'⇧'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧']],
   [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',7.5,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ControlRight',1.25,'⌃']]
 ];
+// 98 键（6 排 × 22.5u）：F 排 + 18u 的主键区（标准 15u 右边接 3u 的编辑键）+ 4 列数字小键盘。
+const ROWS_98: KeySlot[][] = [
+  [['Escape',1,'esc'],['',1,''],['F1',1,'F1'],['F2',1,'F2'],['F3',1,'F3'],['F4',1,'F4'],['',0.5,''],['F5',1,'F5'],['F6',1,'F6'],['F7',1,'F7'],['F8',1,'F8'],['',0.5,''],['F9',1,'F9'],['F10',1,'F10'],['F11',1,'F11'],['F12',1,'F12'],['',0.25,''],['PrintScreen',1,'prt'],['ScrollLock',1,'scr'],['Pause',1,'pause'],['',4.25,'']],
+  [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫'],['Delete',1,'del'],['Home',1,'home'],['PageUp',1,'pgup'],['',0.5,''],['NumLock',1,'num'],['NumpadDivide',1,'/'],['NumpadMultiply',1,'*'],['NumpadSubtract',1,'-']],
+  [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\'],['Insert',1,'ins'],['End',1,'end'],['PageDown',1,'pgdn'],['',0.5,''],['Numpad7',1,'7'],['Numpad8',1,'8'],['Numpad9',1,'9'],['NumpadAdd',1,'+',2]],
+  [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎'],['',3.5,''],['Numpad4',1,'4'],['Numpad5',1,'5'],['Numpad6',1,'6'],['',1,'']],
+  [['ShiftLeft',2.25,'⇧'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧'],['',3.5,''],['Numpad1',1,'1'],['Numpad2',1,'2'],['Numpad3',1,'3'],['NumpadEnter',1,'⏎',2]],
+  [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',7.5,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ControlRight',1.25,'⌃'],['',3.5,''],['Numpad0',2,'0'],['NumpadDecimal',1,'.'],['',1,'']]
+];
+// 108 键（6 排 × 22.5u）：经典全尺寸 —— 15u 主键区 + 3u 编辑区（方向键在它下面）+ 0.5u 缝 + 4 列数字小键盘。
+// F 排跟真键盘一样：Esc 后空 1u，三组 F 键之间各空 0.5u，PrtSc/ScrLk/Pause 前空 0.25u
+// （所以它们落在编辑区上方偏右 0.25u 的位置 —— 真键盘就是这样，不是笔误）。
+const ROWS_108: KeySlot[][] = [
+  [['Escape',1,'esc'],['',1,''],['F1',1,'F1'],['F2',1,'F2'],['F3',1,'F3'],['F4',1,'F4'],['',0.5,''],['F5',1,'F5'],['F6',1,'F6'],['F7',1,'F7'],['F8',1,'F8'],['',0.5,''],['F9',1,'F9'],['F10',1,'F10'],['F11',1,'F11'],['F12',1,'F12'],['',0.25,''],['PrintScreen',1,'prt'],['ScrollLock',1,'scr'],['Pause',1,'pause'],['',4.25,'']],
+  [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫'],['Insert',1,'ins'],['Home',1,'home'],['PageUp',1,'pgup'],['',0.5,''],['NumLock',1,'num'],['NumpadDivide',1,'/'],['NumpadMultiply',1,'*'],['NumpadSubtract',1,'-']],
+  [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\'],['Delete',1,'del'],['End',1,'end'],['PageDown',1,'pgdn'],['',0.5,''],['Numpad7',1,'7'],['Numpad8',1,'8'],['Numpad9',1,'9'],['NumpadAdd',1,'+',2]],
+  [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎'],['',3.5,''],['Numpad4',1,'4'],['Numpad5',1,'5'],['Numpad6',1,'6'],['',1,'']],
+  [['ShiftLeft',1.25,'⇧'],['IntlBackslash',1,'\\'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧'],['',1,''],['ArrowUp',1,'↑'],['',1,''],['',0.5,''],['Numpad1',1,'1'],['Numpad2',1,'2'],['Numpad3',1,'3'],['NumpadEnter',1,'⏎',2]],
+  [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',6.25,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ContextMenu',1.25,'menu'],['ControlRight',1.25,'⌃'],['ArrowLeft',1,'←'],['ArrowDown',1,'↓'],['ArrowRight',1,'→'],['',0.5,''],['Numpad0',2,'0'],['NumpadDecimal',1,'.'],['',1,'']]
+];
+// 每个布局一个 unit：板子总宽 = 排数最宽的那一排 × unit。
+// 65 是 15u × 0.18 = 2.7（今天的样子，一个像素都不动）；
+// 98 是 22.5u × 0.1266 ≈ 2.85，108 是 22.5u × 0.125 ≈ 2.81 —— 都在 2.7 加一点余量的范围内，
+// 420×360 的窗口里整块板子仍然完整可见。
+const LAYOUTS = {
+  '65': { unit: 0.18, rows: ROWS },
+  '98': { unit: 0.1266, rows: ROWS_98 },
+  '108': { unit: 0.125, rows: ROWS_108 }
+};
+type LayoutId = keyof typeof LAYOUTS;
+/** 键盘面朝谁：'cat' = 面朝猫（今天的默认），'viewer' = 转 180° 面朝屏幕前的人。 */
+type Facing = 'cat' | 'viewer';
+
 const KB = { unit: 0.18, z0: 0.92, x0: 0 }, KEY_TOP = 0.2;
 const DESK_DX = 0.2825;                                  // keyboard + mouse together are centred on the cat
+// 键区「靠近镜头」的那条边。所有布局都钉在今天的位置上（65% 板子数字排的外沿 = 1.82），
+// 更深的板子朝猫那边长，而不是朝窗口底边长 —— 后者会被窗口切掉。
+const KB_NEAR_Z = 0.92 + 5 * 0.18;
+const KB65_WIDTH = 15 * 0.18;                            // 今天的板子总宽，鼠标的让位从它算起
 const board = new THREE.Group(); scene.add(board);
 const roundedSlab = (w, d, r, hgt) => { const sh = new THREE.Shape(), x = w / 2, y = d / 2; sh.moveTo(-x + r, -y); sh.lineTo(x - r, -y); sh.quadraticCurveTo(x, -y, x, -y + r); sh.lineTo(x, y - r); sh.quadraticCurveTo(x, y, x - r, y); sh.lineTo(-x + r, y); sh.quadraticCurveTo(-x, y, -x, y - r); sh.lineTo(-x, -y + r); sh.quadraticCurveTo(-x, -y, -x + r, -y);
   const g = new THREE.ExtrudeGeometry(sh, { depth: hgt, bevelEnabled: false, curveSegments: 6 }); g.rotateX(-Math.PI / 2); return g; };
-const boardBase = new THREE.Mesh(roundedSlab(15 * KB.unit + 0.2, 5 * KB.unit + 0.2, 0.11, 0.1), flat('#22231f')); boardBase.position.set(DESK_DX, 0, KB.z0 + 2.5 * KB.unit); board.add(boardBase);
+// 几何体由 buildKeyboard 按布局数据重建（板子宽高随布局变），材质只建一次 —— 配色改的是材质。
+const boardBase = new THREE.Mesh(new THREE.BufferGeometry(), flat('#22231f')); board.add(boardBase);
 const KEYCAP = { plain: new THREE.Color('#fbfbf3'), mod: new THREE.Color('#e3dfce'), accent: new THREE.Color('#f2b25c') };
 const keys = new Map<string, KeyCap>(), mouseColor = new THREE.Color('#fbfbf3'), hitColor = new THREE.Color('#b9d36b');
-ROWS.forEach((row, r) => { let x = 0; row.forEach(([code, w, label]) => {
-  // The keyboard faces the cat: the cat's left hand is on screen right, the number row is nearest the viewer.
-  const wx = DESK_DX + (7.5 - (x + w / 2)) * KB.unit, wz = KB.z0 + (4 - r + 0.5) * KB.unit;
-  const base = code === 'Enter' || code === 'Backquote' ? KEYCAP.accent : (w > 1 && code !== 'Space') || /^(Alt|Meta|Control)/.test(code) ? KEYCAP.mod : KEYCAP.plain;
-  const mesh = new THREE.Mesh(roundedSlab(w * KB.unit - 0.03, KB.unit - 0.03, 0.035, 0.09), flat('#fbfbf3')); mesh.geometry.translate(0, -0.045, 0);
-  mesh.position.set(wx, 0.145, wz); board.add(mesh);
-  keys.set(code, { code, label, mesh, base, ox: wx - DESK_DX, x: wx, z: wz, down: false, glow: 0 }); x += w;
-}); });
+// 假敲的候选键（字母区）。换布局后要重算，所以放在这里由 buildKeyboard 填，不能在别处写死。
+let AGENT_KEYS: string[] = [];
+let kbLayout: LayoutId = '65', kbFacing: Facing = 'cat', kbWidth = KB65_WIDTH;
 const MOUSE_AT = V(-1.795 + DESK_DX, 0, 1.08);
 const mouseGroup = new THREE.Group(); mouseGroup.position.copy(MOUSE_AT); scene.add(mouseGroup);
 // Which paw works the mouse, and which way the desk set is laid out. The picture mirrors its owner: a mouse in the owner's right
 // hand sits on the left of the picture. For a left-handed mouse the keyboard and mouse swap sides, still centred on the cat together.
 let MOUSE_PAW = 'L', DESK_DIR = 1;
+// 键帽三档：回车 / `~ 是强调色，宽键和 Alt/Ctrl/⌘ 是修饰键，其余是普通键。
+function keyTone(code: string, w: number) {
+  return code === 'Enter' || code === 'Backquote' || code === 'NumpadEnter' ? KEYCAP.accent
+    : (w > 1 && code !== 'Space') || /^(Alt|Meta|Control)/.test(code) ? KEYCAP.mod : KEYCAP.plain;
+}
+// 按布局数据把键帽建出来。换布局时先拆旧的：几何体尺寸各不相同，不能复用。
+function buildKeyboard(id: LayoutId) {
+  const L = LAYOUTS[id] || LAYOUTS['65'];
+  kbLayout = LAYOUTS[id] ? id : '65';
+  const rows = L.rows, n = rows.length, unit = L.unit;
+  const W = rows.reduce((m, r) => Math.max(m, r.reduce((a, k) => a + k[1], 0)), 0);
+  KB.unit = unit; kbWidth = W * unit;
+  KB.z0 = KB_NEAR_Z - n * unit;        // 靠近猫的那条边（plainTap / reachGoal 拿它当基准）
+  for (const k of keys.values()) { board.remove(k.mesh); k.mesh.geometry.dispose(); (k.mesh.material as THREE.Material).dispose(); }
+  keys.clear();
+  boardBase.geometry.dispose();
+  boardBase.geometry = roundedSlab(W * unit + 0.2, n * unit + 0.2, 0.11, 0.1);
+  rows.forEach((row, r) => { let x = 0; row.forEach(([code, w, label, span = 1]) => {
+    // 键位记的是「板子自己的坐标」：键盘面朝猫，所以排首（`~）在 +x（屏幕右边）、
+    // 第 0 排（数字排 / F 排）在 +z（靠近镜头）。
+    const lx = (W / 2 - (x + w / 2)) * unit, lz = (n / 2 - r - 0.5) * unit - (span - 1) * unit / 2;
+    x += w;
+    if (!code) return;                 // 空位：只占宽度，不建键帽
+    const mesh = new THREE.Mesh(roundedSlab(w * unit - 0.03, span * unit - 0.03, 0.035, 0.09), flat('#fbfbf3')); mesh.geometry.translate(0, -0.045, 0);
+    mesh.position.set(lx, 0.145, lz); board.add(mesh);
+    keys.set(code, { code, label, mesh, base: keyTone(code, w), ox: lx, oz: lz, x: 0, z: 0, down: false, glow: 0 });
+  }); });
+  AGENT_KEYS = [...keys.keys()].filter(c => /^Key[A-Z]$/.test(c));
+  syncKeyboard();
+}
+// 板子的位置、朝向、左右手布局 —— 任何一项变了都走这里。
+// 键帽的世界坐标也在这里算（前爪落点、命中判定、假敲、标签气泡读的都是 k.x / k.z），
+// 用的是跟 three 同一套 sin/cos，所以爪子永远落在画面对应的键上。
+function syncKeyboard() {
+  const depth = LAYOUTS[kbLayout].rows.length * KB.unit;
+  board.position.x = DESK_DX * DESK_DIR;
+  board.position.z = KB_NEAR_Z - depth / 2;
+  board.rotation.y = kbFacing === 'viewer' ? Math.PI : 0;
+  const c = Math.cos(board.rotation.y), s = Math.sin(board.rotation.y);
+  keys.forEach(k => { k.x = board.position.x + k.ox * c + k.oz * s; k.z = board.position.z - k.ox * s + k.oz * c; });
+  // 板子变宽了就把鼠标往外推同样多，别让它们叠在一起（65% 时多出来的是 0，位置不变）。
+  MOUSE_AT.x = (DESK_DX - 1.795 - Math.max(0, (kbWidth - KB65_WIDTH) / 2)) * DESK_DIR;
+}
 function setHanded(leftMouse) {
   DESK_DIR = leftMouse ? -1 : 1; MOUSE_PAW = leftMouse ? 'R' : 'L';
-  boardBase.position.x = DESK_DX * DESK_DIR; keys.forEach(k => { k.x = DESK_DX * DESK_DIR + k.ox; k.mesh.position.x = k.x; });
-  MOUSE_AT.x = (-1.795 + DESK_DX) * DESK_DIR;
+  syncKeyboard();
 }
 // Touch-typing hands: these keys belong to the left hand, everything else to the right. The keyboard faces the cat, so the
-// owner's left hand is the paw on the right of the picture.
+// owner's left hand is the paw on the right of the picture; when the board is turned to face the viewer that flips back.
 const LEFT_HAND = new Set(['Escape', 'F1', 'F2', 'F3', 'F4', 'F5', 'Backquote', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'CapsLock', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'ShiftLeft', 'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'ControlLeft', 'AltLeft', 'MetaLeft']);
-const pawFor = code => LEFT_HAND.has(code) ? 'R' : 'L';
+const pawFor = code => (LEFT_HAND.has(code) === (kbFacing === 'cat')) ? 'R' : 'L';
+buildKeyboard('65');
 const mouseBody = new THREE.Mesh(new THREE.SphereGeometry(0.3, 24, 16), flat('#fbfbf3')); mouseBody.scale.set(0.7, 0.42, 1.2); mouseBody.position.y = 0.1; mouseGroup.add(mouseBody);
 const mouseRim = new THREE.Mesh(mouseBody.geometry, back('#1c1d1a')); mouseRim.scale.set(0.77, 0.47, 1.27); mouseRim.position.y = 0.1; mouseGroup.add(mouseRim);
 const mouseBtn = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.16), flat('#1c1d1a')); mouseBtn.position.set(0, 0.215, 0.24); mouseGroup.add(mouseBtn);
@@ -965,6 +1074,14 @@ let tailFlingDir = 1;      // which way it swings
 let tailFlingAmp = 0;      // how far out it goes
 let tailScheduled = false; // has the first idle flick been scheduled yet?
 let tailIdleSuppressed = false;  // test hook: silences the idle flick
+// 立刻甩一次尾巴（待机甩尾、triggerAction('tail_pat')、debugFlick 共用）。
+// idleGap：下一次**自动**甩尾之前先歇多久 —— 手动触发的不该被紧接着的自动甩尾盖掉。
+function flingTail(dir, amp, dur, idleGap) {
+  const t = performance.now();
+  tailFlingDir = dir >= 0 ? 1 : -1; tailFlingAmp = amp; tailFlingDur = dur;
+  tailFlingUntil = t + dur; tailFlingPhase = 0; tailScheduled = true;
+  tailNext = t + idleGap;
+}
 
 // The tail's displacement, in WORLD UNITS (how far the tip travels sideways).
 // The cat's tail is about 1.7 units long, so 0.4 is a quarter of its length —
@@ -1823,6 +1940,8 @@ const S: CatState = { last: performance.now(), lastKey: -1e9, lastMouse: -1e9, l
   // 0 = 平静，1 = 气到不行。头部抖动、怒眉、怒气符号、砸尾巴都由它驱动。
   angry: 0,
   turn: 0, nod: 0, tilt: 0, lid: 0, blinkAt: performance.now() + 2500, blinkUntil: 0, happyUntil: 0, bounceAt: -1e9, act: null, actUntil: 0, nextAct: performance.now() + 6000,
+  // triggerAction 的限时反应窗口（初值都落在「已经过期」上，不触发任何东西）。
+  angryUntil: 0, dizzyAt: -1e9, curiousAt: -1e9, curiousUntil: 0, chinUntil: 0, petEndAt: 0,
   gazeX: 0, gazeY: 0, pointer: null, phase: 0, lastSide: 'L', alt: 'L', spin: 0, spinning: false, spinDir: 1, mouseDown: false, wigX: 0, wigZ: 0, lidDir: 1, mouseLean: 0, sx: 0, fwd: 0, fwdGoal: 0, demoMouse: 0, chips: [],
   // 正在被拖着走（桌面端拖动窗口时置位，由 setDragging 控制）。
   //
@@ -1984,8 +2103,7 @@ function releaseAgentKeys() { if (S.agentKeys.size) [...S.agentKeys].forEach(age
 // 2400：KuroCat 的 notifyRealUserInput() 用的就是这个数（agentCompanion.ts:214），
 // 它的注释说「比 2D 那边 2200ms 的鼠标保持再长一点，用户的键鼠永远不该跟自动敲键打架」。
 const AGENT_YIELD_MS = 2400;
-// 假敲的候选键：字母区。随机挑，挑到用户按着的那颗就换一颗。
-const AGENT_KEYS = [...keys.keys()].filter(c => /^Key[A-Z]$/.test(c));
+// 假敲的候选键（字母区）在键盘段里：AGENT_KEYS 是 let，换布局时 buildKeyboard 会重算。
 // 一次性效果：error = 炸毛 + 抖一下（抖复用「刚睡醒」那套，帧里按 S.wokeAt 算 S.shake）；
 // done = 眯眼开心（复用现成的 happy 状态，跟被撸时是同一套）。
 // 抽成函数是因为用户正在操作时不能演 —— 得先存着（agentDefer），停手了再补。
@@ -2015,7 +2133,7 @@ on('pointermove', e => { const r = stageEl.getBoundingClientRect(); S.pointer = 
 const petRay = new THREE.Raycaster(), petAt = new THREE.Vector2();
 const onHeadAt = e => { if (!stageEl.contains(e.target) || (e.target.closest && e.target.closest('button, input, a'))) return 0; const r = renderer.domElement.getBoundingClientRect(); petAt.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height * 2 - 1)); petRay.setFromCamera(petAt, camera);
   if (!petRay.intersectObject(head, true).length) return 0; proj.setFromMatrixPosition(head.matrixWorld).project(camera); return petAt.x > proj.x ? -1 : 1; };
-on('pointerdown', e => { if (options.noPet) return; const t = performance.now(), side = onHeadAt(e); if (side) { wake(t); S.userAt = t; S.pet = true; S.petSide = side; S.happyUntil = 1e15; return; }
+on('pointerdown', e => { if (options.noPet) return; const t = performance.now(), side = onHeadAt(e); if (side) { wake(t); S.userAt = t; S.pet = true; S.petSide = side; S.happyUntil = 1e15; S.petEndAt = 0; return; }
 });
 on('pointerout', e => { if (!e.relatedTarget) S.pointer = null; });   // cursor left the window: stop staring at where it was
 const endPet = () => { if (S.pet) { S.pet = false; S.happyUntil = performance.now() + 900; } };
@@ -2100,6 +2218,8 @@ function isBusy(t) {
   if (t < S.happyUntil) return true;            // 开心表情
   if (S.chips.length) return true;              // 键盘上方的字符标签在动
   if (S.act) return true;                       // 待机动作（舔爪/伸懒腰/甩耳朵）
+  // triggerAction 触发的限时反应：都是有时序的表演，不能降频。
+  if (t < S.angryUntil || t < S.chinUntil || t < S.curiousUntil || t - S.dizzyAt < 1400) return true;
   if (S.wantStretch || S.spinning) return true;
   if (mouseGroup.visible && t - S.lastMouse < 1600) return true;   // 爪子在够鼠标
   // 「允许鼠标躁动」**正在发生**时保持流畅档。
@@ -2117,6 +2237,13 @@ function isBusy(t) {
 }
 
 // 当前该用多少 fps。
+//
+// 两层封顶叠在自动档之上（取较低的那个）：
+//   fpsCap（设置项）—— 'auto' 不管，'60' 连深闲也跑满，'30' 最多 30。
+//   throttle（setThrottle）—— 前台是游戏 / CAD 时宿主调它，等于再压到 30。
+// 两者都只「封顶」不「抬档」：深闲的 15fps 是省电手段，哪种组合下都留着。
+let fpsCap: 'auto' | '60' | '30' = 'auto';
+let throttleOn = false;
 function targetFps(t) {
   // 调试覆盖：window.__forceFps 置成 15/20/30/60 可以强制某一档，
   // 用来对比不同帧率的实际开销。正常运行时没有这个变量。
@@ -2128,24 +2255,31 @@ function targetFps(t) {
     const forced = window.__forceFps;
     if (forced === 15 || forced === 20 || forced === 30 || forced === 60) return forced;
   }
-  if (isBusy(t)) return FPS_ACTIVE;
-  // 空闲档的判定要看「输入」和「光标」两个时间基准。
-  //
-  // ⚠️ 这里必须取**较早**的那个活跃时刻（而不是较晚的）：
-  // S.cursorActiveAt 的初值是 -1e9（表示「光标从没动过」），
-  // 若用 Math.max(t - lastInput, t - cursorActiveAt)，
-  // 那 t - cursorActiveAt ≈ 1e9 会永远顶掉 t - lastInput，
-  // 结果就是 **30fps 这一档永远进不去**，一空闲就直接掉到 15fps。
-  //
-  // 正确语义：「输入和光标**都**静止了多久」——取两者的较小值。
-  // 但 cursorActiveAt 是 -1e9 这个哨兵时，它代表「光标从来没动过」，
-  // 不该参与「静止了多久」的比较（否则又变成取最大值了）。
-  const inputIdle = t - S.lastInput;
-  const cursorIdle = t - S.cursorActiveAt;
-  // cursorIdle > 1e8 ⟺ 光标从未动过（cursorActiveAt 还是哨兵值）
-  const idleFor = cursorIdle > 1e8 ? inputIdle : Math.min(inputIdle, cursorIdle);
-  if (idleFor < DEEP_AFTER) return FPS_IDLE;
-  return FPS_DEEP;
+  let fps: number;
+  if (isBusy(t)) fps = FPS_ACTIVE;
+  else {
+    // 空闲档的判定要看「输入」和「光标」两个时间基准。
+    //
+    // ⚠️ 这里必须取**较早**的那个活跃时刻（而不是较晚的）：
+    // S.cursorActiveAt 的初值是 -1e9（表示「光标从没动过」），
+    // 若用 Math.max(t - lastInput, t - cursorActiveAt)，
+    // 那 t - cursorActiveAt ≈ 1e9 会永远顶掉 t - lastInput，
+    // 结果就是 **30fps 这一档永远进不去**，一空闲就直接掉到 15fps。
+    //
+    // 正确语义：「输入和光标**都**静止了多久」——取两者的较小值。
+    // 但 cursorActiveAt 是 -1e9 这个哨兵时，它代表「光标从来没动过」，
+    // 不该参与「静止了多久」的比较（否则又变成取最大值了）。
+    const inputIdle = t - S.lastInput;
+    const cursorIdle = t - S.cursorActiveAt;
+    // cursorIdle > 1e8 ⟺ 光标从未动过（cursorActiveAt 还是哨兵值）
+    const idleFor = cursorIdle > 1e8 ? inputIdle : Math.min(inputIdle, cursorIdle);
+    fps = idleFor < DEEP_AFTER ? FPS_IDLE : FPS_DEEP;
+  }
+  // '60'：用户明确要流畅，深闲也跑满（代价是 CPU）。
+  if (fpsCap === '60') fps = FPS_ACTIVE;
+  // '30' / throttle：只封顶。忙时 60 → 30，闲时本来就是 30，深闲 15 不动。
+  if (fpsCap === '30' || throttleOn) fps = Math.min(fps, FPS_IDLE);
+  return fps;
 }
 
 // 这一帧该不该真的渲染，以及下一帧该怎么安排。
@@ -2200,6 +2334,9 @@ function frame() {
   // 设计稿静止展示：关掉随机待机动作（舔爪、伸懒腰、甩耳朵、转圈），
   // 让每款皮肤始终以同一姿势、睁眼状态呈现；鼠标跟随转头仍然保留。
   if (options.noIdle) { S.act = null; S.actUntil = 0; S.nextAct = 1e14; S.wantStretch = false; S.spinning = false; S.spin = 0; }
+  // triggerAction('pet') 装的「被撸」到点自己松手（跟用户松开鼠标是同一套收尾）。
+  // 用户真摸头时 petEndAt 是 0，不会被这里打断。
+  if (S.pet && S.petEndAt && t >= S.petEndAt) { S.pet = false; S.petEndAt = 0; S.happyUntil = t + 900; }
   const ease = k => 1 - Math.exp(-dt * k);
   runDemo(t);
   if (!S.sleepAt && !demo && !S.secret && t - S.lastInput > SLEEP_AFTER) S.sleepAt = t;
@@ -2355,7 +2492,8 @@ function frame() {
   //
   // 睡着了不生气，被撸的时候也不生气 —— 后者更要紧：
   // 一边撸猫一边打两下字，不该让猫当场翻脸。
-  const angry = (!asleep && !S.pet && S.rate > 5.5) ? clamp((S.rate - 5.5) / 3.5, 0, 1) : 0;
+  // triggerAction('angry') 装的怒意：到点之前直接顶满，不看打字速率（打字攒出来的那套照旧）。
+  const angry = (!asleep && !S.pet) ? (t < S.angryUntil ? 1 : S.rate > 5.5 ? clamp((S.rate - 5.5) / 3.5, 0, 1) : 0) : 0;
   S.angry = angry;
   if (angry > 0.3) {
     // 生气的猫用尾巴砸桌子：一条正弦波驱动尾巴一上一下地甩。
@@ -2498,6 +2636,10 @@ function frame() {
   if (follow) { proj.setFromMatrixPosition(head.matrixWorld).project(camera); pdx = S.pointer!.x - proj.x; pdy = S.pointer!.y + proj.y; }
   let turnT = asleep ? 0 : secret ? secretTurn(secret, S.secret!.dir) : follow ? clamp(pdx * 0.5, -0.4, 0.4) : mousing ? -0.36 * DESK_DIR : looking ? (S.lastSide === 'L' ? -0.3 : 0.3) : S.act === 'lookL' ? -0.45 : S.act === 'lookR' ? 0.45 : S.pointer && !typing ? clamp(S.pointer!.x, -1, 1) * 0.22 : 0;
   let nodT = asleep ? 0.5 : secret ? (secret === 'peek' ? -0.05 : 0.12) : yawning ? -0.3 * yawn : crouch ? 0.16 : happy ? -0.12 : licking ? 0.34 + Math.sin(t / 140) * 0.09 : stretching ? -0.18 : looking ? 0.3 : follow ? clamp(pdy * 0.5, -0.28, 0.4) : mousing ? 0.22 : S.pointer && !typing ? clamp(S.pointer!.y * 0.2, -0.16, 0.2) : 0, tiltT = asleep ? 0.16 : secret ? (secret === 'peek' ? 0.08 : -0.05) : licking ? -0.12 : S.act === 'tilt' ? 0.2 : happy ? (S.petSide || -1) * 0.1 + Math.sin(t / 330) * 0.06 : 0;
+  // triggerAction 的两种限时姿态，叠在日常动作之上、让位给 AI 伴侣的表演（下面那段）。
+  //   挠下巴 —— 头往上抬（配合 happy 的眯眼）；好奇 —— 歪着头看。
+  if (t < S.chinUntil) nodT = -0.24;
+  if (t < S.curiousUntil) tiltT = 0.22;
   // AI 编程伴侣的表演盖过日常动作（鼠标跟随、待机小动作）——
   // Claude Code 在等你确认的时候，猫得看着你，不能还在追着鼠标跑。
   // 但让位给保密模式（输密码时什么都不许看）和用户自己的操作（见帧里的 userBusy）。
@@ -2514,7 +2656,11 @@ function frame() {
   // 生气的时候头会抖：angJit 是一个快速的小幅摆动，越生气摆得越猛。
   // 同时整体往前一压（rotation.x 加一点 angry），像是在憋着不发火。
   const angJit = (S.angry || 0) > 0.4 ? (S.angry - 0.4) * 0.06 * Math.sin(t / 28) : 0;
-  head.rotation.set(S.nod + S.thump * (0.05 + 0.05 * fast) + (S.angry || 0) * 0.08, S.turn + S.shake + angJit, S.tilt - angJit * 0.5);
+  // triggerAction('dizzy')：晕 —— 头慢慢画圈。比「刚睡醒」那套抖慢得多、幅度也大，
+  // 直接加在最终转角上（不走 S.turn / S.tilt，否则会被下面的缓动吃掉一半）。
+  let dizTurn = 0, dizTilt = 0;
+  { const w = (t - (S.dizzyAt || -1e9)) / 1400; if (w > 0 && w < 1) { const k = Math.sin(w * Math.PI); dizTurn = Math.sin(w * Math.PI * 6) * 0.22 * k; dizTilt = Math.cos(w * Math.PI * 6) * 0.18 * k; } }
+  head.rotation.set(S.nod + S.thump * (0.05 + 0.05 * fast) + (S.angry || 0) * 0.08, S.turn + S.shake + angJit + dizTurn, S.tilt - angJit * 0.5 + dizTilt);
   // 头顶的怒气符号：怒意过了 .35 才冒出来，并且带脉动（越气越大）。
   angerMark.visible = (S.angry || 0) > 0.35;
   if (angerMark.visible) angerMark.scale.setScalar(0.85 + 0.25 * Math.sin(t / 65));
@@ -2525,7 +2671,10 @@ function frame() {
   }
   head.position.z = 0.1 - fwd * 0.5 + 0.3 * loaf; head.position.y = (2.3 * P.bodyH + P.neck) * (1 - 0.43 * loaf - 0.16 * S.low) + breath * 0.018 + bounce * 0.09 - (asleep ? 0.14 : 0) - S.thump * 0.02;
   { const py = head.position.y; headFix.matrix.set(1, -sx, 0, sx * py,  0, 1, 0, 0,  0, -fwd, 1, fwd * py,  0, 0, 0, 1); }
-  const flick = S.act === 'ear' ? Math.sin((S.actUntil - t) / 420 * Math.PI * 2) * 0.28
+  // 耳朵抖的三种来由共用同一个正弦：待机动作 'ear'、triggerAction('curious') 的第一下、
+  // 保密模式偷看被抓住（幅度小一半）。
+  const earPhase = S.act === 'ear' ? (S.actUntil - t) / 420 : (t - (S.curiousAt || -1e9)) < 420 ? (t - S.curiousAt) / 420 : -1;
+  const flick = earPhase >= 0 ? Math.sin(earPhase * Math.PI * 2) * 0.28
     : (S.secret && S.secret.jumpAt && t - S.secret.jumpAt < 260) ? Math.sin((t - S.secret.jumpAt) / 260 * Math.PI * 2) * 0.16 : 0;   // 偷看被抓住时耳朵抖一下
   { const relax = S.lidDir < 0 ? 0.2 * smooth(0.5, 1, S.lid) : 0; ears[0].rotation.z = 0.24 + relax + flick + 0.16 * ruffle; ears[1].rotation.z = -0.24 - relax - flick * 0.5 - 0.16 * ruffle; ears[0].rotation.x = ears[1].rotation.x = -0.32 * fast; }   // ruffle: 炸毛时两只耳朵往外支起来
 
@@ -3617,6 +3766,57 @@ const HOLD_MAX = 1400, downAt = new Map();
 const letGo = setInterval(() => { const t = performance.now();
   for (const [code, at] of downAt) if (t - at > HOLD_MAX) { keyUp(code); downAt.delete(code); }
   if (S.mouseDown && buttonsAt && t - buttonsAt > HOLD_MAX) S.mouseDown = false; }, 200);
+// 把一份配置落到猫身上。setOptions 和开场时的 createCat(options) 走的是同一份逻辑，
+// 所以「构造时传」和「之后 setOptions」的效果完全一样。每个字段各自判断，坏值只坏自己。
+function applyOptions(o) {
+  if ('showKeyboard' in o) board.visible = !!o.showKeyboard;
+  if ('showMouse' in o) mouseGroup.visible = !!o.showMouse;
+  if ('followKeys' in o) { followKeys = !!o.followKeys; if (!followKeys) { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); } }
+  if ('leftMouse' in o) setHanded(!!o.leftMouse);
+  if ('coat' in o) setCoat(coatIndex(o.coat));
+  if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = clamp(+o.sleepMinutes || 5, 1, 120) * 60000;
+  // 「允许鼠标躁动」：开关 + 强度。
+  // 强度存 0..1（滑杆 0..100 换算），钳到合法区间防止脏数据把画面甩飞。
+  //
+  // ⚠️ 打开开关**不会**让鼠标立刻自己动起来 —— 躁动是跟着鼠标移动走的
+  // （鼠标不动就不躁动）。这里只把残留的偏移收掉，让它从静止状态开始。
+  if ('mouseJitter' in o) {
+    S.jitterOn = !!o.mouseJitter;
+    if (!S.jitterOn) { S.wigX = 0; S.wigZ = 0; }
+  }
+  if ('mouseJitterAmount' in o) {
+    S.jitterAmount = clamp(+o.mouseJitterAmount || 0, 0, 1);
+  }
+  // 键盘布局：换布局要重建键帽（旧键帽的尺寸跟新布局对不上）。
+  // 认不出的值一律当 '65' —— 跟配置护栏一个脾气：脏数据只坏一个字段。
+  // 用 `!== undefined` 而不是 `in`：宿主把一份「字段没填」的设置整体传进来时
+  // （keyboardLayout: undefined）不该把已经选好的布局悄悄打回 65。
+  if (o.keyboardLayout !== undefined) {
+    const id: LayoutId = o.keyboardLayout === '98' || o.keyboardLayout === '108' ? o.keyboardLayout : '65';
+    if (id !== kbLayout) {
+      // 先把手上的键都松开：旧 code 在新布局里可能根本不存在，
+      // 留着会让前爪一直按在空气上。标签气泡记的也是旧键的坐标，一并清掉。
+      [...S.down.keys()].forEach(keyUp);
+      S.agentKeys.clear();
+      S.chips.forEach(c => c.el.remove()); S.chips = [];
+      shownKeys = new Set(); downAt.clear();
+      Object.values(paws).forEach(p => { p.pending = null; });
+      buildKeyboard(id);
+    }
+  }
+  // 键盘朝向：只转板子，键帽的世界坐标由 syncKeyboard 重算（爪子 / 命中 / 标签都跟着走）。
+  if (o.keyboardFacing !== undefined) {
+    const f: Facing = o.keyboardFacing === 'viewer' ? 'viewer' : 'cat';
+    if (f !== kbFacing) { kbFacing = f; syncKeyboard(); }
+  }
+  // 帧率上限：'auto' / '60' / '30'，脏值退回 'auto'。
+  if (o.fpsCap !== undefined) fpsCap = o.fpsCap === '60' || o.fpsCap === '30' ? o.fpsCap : 'auto';
+}
+// 开场选项里带的键盘布局 / 朝向 / 帧率上限也照 setOptions 那套走一遍
+// （字段缺省时什么都不改，所以默认组合跟今天逐像素一样）。
+// ⚠️ 必须放在这里、而不是紧挨着 createCat 的开头：applyOptions 会碰 shownKeys /
+// downAt / paws 这些在后面才初始化的 let，提前调用会撞上 TDZ（ReferenceError）。
+applyOptions(options);
 return {
   // 皮肤系统的可观测接口（调试/回归测试用）。
   // 拆分 skins 模块后，这些接口必须保持签名不变 —— 外部脚本依赖它们做对比。
@@ -3947,24 +4147,37 @@ return {
     }
     ensureRunning();
   },
-  setOptions(o) {
-    if ('showKeyboard' in o) board.visible = !!o.showKeyboard;
-    if ('showMouse' in o) mouseGroup.visible = !!o.showMouse;
-    if ('followKeys' in o) { followKeys = !!o.followKeys; if (!followKeys) { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); } }
-    if ('leftMouse' in o) setHanded(!!o.leftMouse);
-    if ('coat' in o) setCoat(coatIndex(o.coat));
-    if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = clamp(+o.sleepMinutes || 5, 1, 120) * 60000;
-    // 「允许鼠标躁动」：开关 + 强度。
-    // 强度存 0..1（滑杆 0..100 换算），钳到合法区间防止脏数据把画面甩飞。
-    //
-    // ⚠️ 打开开关**不会**让鼠标立刻自己动起来 —— 躁动是跟着鼠标移动走的
-    // （鼠标不动就不躁动）。这里只把残留的偏移收掉，让它从静止状态开始。
-    if ('mouseJitter' in o) {
-      S.jitterOn = !!o.mouseJitter;
-      if (!S.jitterOn) { S.wigX = 0; S.wigZ = 0; }
-    }
-    if ('mouseJitterAmount' in o) {
-      S.jitterAmount = clamp(+o.mouseJitterAmount || 0, 0, 1);
+  setOptions(o) { applyOptions(o); },
+  // 前台是游戏 / CAD 这类吃满 GPU 的程序时，宿主调它把帧率压到 30。
+  // 只翻一个标志位：targetFps 每帧都重算，下一帧就生效，不用重启渲染循环。
+  // 跟 fpsCap 是「取较低的一档」的关系（'30' + throttle 还是 30，'60' + throttle 是 30）。
+  setThrottle(on: boolean) { throttleOn = !!on; },
+  // 外部（MCP 工具 / 宿主）点名让猫做个动作。认不出的名字返回 false，绝不抛。
+  // 能做的都是现成那几套：开心、被撸、怒意、抖头、甩尾、睡觉 —— 不另起一套动画系统。
+  triggerAction(name: string) {
+    const t = performance.now();
+    switch (name) {
+      case 'happy':      // 眯眼开心 + 轻轻一蹦
+        wake(t); S.happyUntil = Math.max(S.happyUntil, t + 2600); S.bounceAt = t; return true;
+      case 'pet':        // 被撸：跟按住头顶同一套，1.8 秒后自己松手
+        wake(t); S.pet = true; S.petSide = Math.random() < 0.5 ? -1 : 1; S.happyUntil = 1e15; S.petEndAt = t + 1800; return true;
+      case 'angry':      // 装怒 2.5 秒：怒眉、怒气符号、砸尾巴（复用打字攒出来的那套）
+        wake(t); S.angryUntil = t + 2500; return true;
+      case 'boop':       // 戳鼻子：吓一跳 —— 眨一下眼 + 甩甩头（抖复用「刚睡醒」那套）
+        wake(t); S.blinkUntil = t + 200; S.blinkAt = t + 1100; S.wokeAt = t; return true;
+      case 'chin':       // 挠下巴：抬头 + 眯眼 1.6 秒
+        wake(t); S.chinUntil = t + 1600; S.happyUntil = Math.max(S.happyUntil, t + 1600); return true;
+      case 'dizzy':      // 晕：头慢慢画圈 1.4 秒
+        wake(t); S.dizzyAt = t; return true;
+      case 'curious':    // 好奇：先甩一下耳朵，再歪头 1.5 秒
+        wake(t); S.curiousAt = t; S.curiousUntil = t + 1500; return true;
+      case 'sleep':      // 睡觉（跟「睡觉」按钮同一套）：先把假敲停掉，免得 AI 伴侣的表演把猫叫醒
+        releaseAgentKeys(); S.sleepAt = t + 300; S.lastKey = S.lastMouse = -1e9; ensureRunning(); return true;
+      case 'wake':       // 叫醒
+        wake(t); return true;
+      case 'tail_pat':   // 拍尾巴：甩一下（跟空闲甩尾同一条通道，4 秒内不再自动甩）
+        wake(t); flingTail(Math.random() < 0.5 ? -1 : 1, 0.5, 900, 4000); return true;
+      default: return false;
     }
   },
   // 桌具配色：键帽、键托、鼠标身三个颜色。
@@ -4070,9 +4283,7 @@ return {
   debugTail() { return { tailDown: +(S.tailDown || 0).toFixed(3), tailWag: +(S.tailWag || 0).toFixed(3), tailPos: +tailPos.toFixed(4), tailVel: +tailVel.toFixed(4), sleeping: sleeping(performance.now()) }; },
   // 强制触发一次空闲甩尾（测试用）：把包络的重置与推进接回主循环。
   debugFlick(dir = 1, amp = 0.5, dur = 900) {
-    tailFlingDir = dir >= 0 ? 1 : -1; tailFlingAmp = amp; tailFlingDur = dur;
-    tailFlingUntil = performance.now() + dur; tailFlingPhase = 0;
-    tailNext = performance.now() + 1e7;
+    flingTail(dir, amp, dur, 1e7);
     return 'fired';
   },
   // 甩尾包络的实时状态（测试用）

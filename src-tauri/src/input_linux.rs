@@ -322,6 +322,18 @@ pub fn display_server() -> String {
     }
 }
 
+/// 有没有 X 显示可以连（`DISPLAY` 设了且非空）。
+///
+/// `input.rs` 用它决定「XRecord 这条路到底能不能试」；
+/// `secret_linux.rs` 用它决定「密码框探测能不能做」。
+///
+/// ⚠️ **只说明「环境变量在」**，不等于「连得上」—— 真连不上是 `Fail::NoDisplay` 那条。
+pub fn has_x11_display() -> bool {
+    std::env::var("DISPLAY")
+        .map(|d| !d.trim().is_empty())
+        .unwrap_or(false)
+}
+
 // ============================ 录事件 ============================
 
 /// 录到的事件往这儿送。
@@ -785,8 +797,14 @@ pub fn start(
 }
 
 /// 发事件那条线程的主体。
+///
+/// ⚠️ 之所以是 `pub`：`input_evdev.rs`（Wayland 那条路）录到的事件**不走** XRecord，
+///    得有人把它们翻译成 `pet:global-key` / `pet:global-mouse`、跑快捷键、去重、节流。
+///    这套逻辑只有这一份，两个后端共用 —— 复制一遍的话以后改一处漏一处，
+///    「X11 下快捷键好使、Wayland 下不好使」这种 bug 会很难查。
+///    所以 `input.rs` 会自己开一条通道 + 线程，把 evdev 的事件喂进这个函数。
 #[allow(clippy::too_many_arguments)]
-fn worker(
+pub fn worker(
     app: AppHandle,
     rx: std::sync::mpsc::Receiver<Event>,
     stop_flag: std::sync::Arc<AtomicBool>,
@@ -1193,6 +1211,26 @@ mod tests {
                 // 「读得对不对」由上面那条纯函数的单测负责。
                 eprintln!("这台 X server 没录到设备事件 —— 只验了上下文和回调");
             }
+        }
+    }
+
+    /// 两张 evdev 键名表必须**一模一样**。
+    ///
+    /// XRecord 和 evdev 录的是同一种物理按键，前端那套键盘浮窗 / 快捷键只认键名。
+    /// 两边分叉的话，「Wayland 下快捷键不灵」这种问题能查死人。
+    ///
+    /// ⚠️ 这条测试依赖 `input.rs` 里那句
+    ///    `#[cfg(target_os = "linux")] #[path = "input_evdev.rs"] mod evdev;`。
+    ///    没有那句声明的话这条测试编不过。
+    #[test]
+    fn the_evdev_backend_names_keys_exactly_like_we_do() {
+        for code in 0u16..=255 {
+            assert_eq!(
+                crate::input::evdev::key_name_from_evdev(code),
+                key_name_from_evdev(code),
+                "evdev 编号 {} 的键名两边不一样",
+                code
+            );
         }
     }
 }

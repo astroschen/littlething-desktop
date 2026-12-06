@@ -1,5 +1,6 @@
 import { createCat, type CatApi } from './cat';
 import { createAgentBubbles, activityOf } from './agent-bubble';
+import { t, resolveLang, type Lang } from './i18n';
 import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
 
 // 桌宠渲染进程：只保留小猫本体、透明背景、输入跟随、鼠标穿透、拖动和右键菜单。
@@ -40,7 +41,12 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     // 插着耳机听歌时飘的是歌词（macOS 有 now-playing 才有），没插耳机就只飘音符。
     floatNotes: true,
     // 下面这几项桌宠窗口自己不看，但类型上属于一份完整配置，给个默认免得判成 undefined。
-    debug: false, hotkeyOpenSettings: '', hotkeyTogglePet: '', skinUi: 'glass'
+    // 取值跟 src-tauri/src/config.rs 的 Default 对齐（那边才是真正兜底的那一份）。
+    debug: false, hotkeyOpenSettings: '', hotkeyTogglePet: '', hotkeyTogglePause: '',
+    skinUi: 'glass',
+    keyboardLayout: '65', keyboardFacing: 'cat', fpsCap: 'auto',
+    fullscreenYield: false, clickThroughLock: false, pauseOnAnticheat: false,
+    autostartAdmin: false, monitor: 'free', mcpEnabled: false, macRemap: []
   };
   let config: PetConfig = { ...DEFAULT, ...(api.getConfig() || {}) };
 
@@ -49,6 +55,52 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
   let bubbles: ReturnType<typeof createAgentBubbles> | null = null;
   // 当前 AI 伴侣的状态（'idle' 表示没有会话在忙）—— 漫画式思考气泡看它决定显不显示。
   let agentState = 'idle';
+
+  // ---------- 语言 ----------
+  //
+  // 界面上所有文字都走 i18n.ts：配置里写的是具体语言就用它，写 `auto`（或写坏了）
+  // 就看浏览器 / 系统语言（resolveLang）。以前这里只有 `en ? 'en' : 'zh'` 两档。
+  let lang: Lang = resolveLang(config.language);
+  // 气泡文字的来源。闭包读的是 `lang` 变量本身 —— 换了语言只要改 lang 再让气泡重画，
+  // 不用重新造一个 provider（见 applyConfig 末尾的 bubbles.setLang）。
+  const bubbleText = (key: string, vars?: Record<string, string | number>) => t(lang, key, vars);
+
+  // ---------- 气泡留白（headroom）----------
+  //
+  // 气泡栈在 #stage **外面**、贴着舞台顶边往上长（见 pet.html / agent-bubble-core.css）。
+  // 窗口不够高时，渲染进程把气泡栈的高度报给主进程（`pet_headroom` 命令），
+  // 主进程把窗口**往上**撑高、猫的画面钉在原地 —— 气泡叠到第 4 行也不会压到耳朵。
+  //
+  // `headroomPx` 记的是**上一次报上去的值**：全局鼠标坐标是相对窗口左上角的，
+  // 减掉它才是猫的画面（stage）里的坐标（见下面 onGlobalMouse）。
+  let headroomPx = 0;
+  let headroomTimer = 0;
+  // 气泡底边离舞台顶边的间隙（px）。必须比气泡上下浮动（agent-bubble-core.css 里
+  // hpBubbleBob 的 -4px）再多出几像素，否则最上面一行浮到最高点时会被窗口顶切掉半行。
+  const BUBBLE_GAP = 8;
+  // 主进程那边 `pet_headroom` 的上限（240 × 整体缩放）。这边先夹一遍：
+  // 免得「以为撑了 300」而窗口其实只撑了 240，全局鼠标坐标就会偏 60px。
+  const HEADROOM_MAX = 240;
+
+  // 量气泡栈的高度 → 报给主进程。
+  //
+  // debounce 60ms：气泡是一行一行冒出来的（后端每来一次广播就多一行），
+  // 每次都报会让窗口来回抖好几下。
+  function scheduleHeadroom() {
+    clearTimeout(headroomTimer);
+    headroomTimer = setTimeout(() => {
+      // ⚠️ 用 getElementById 现取，不依赖下面那个 const：applyConfig 在它之前就会跑。
+      const host = document.getElementById('agentBubbles');
+      const h = host ? host.getBoundingClientRect().height : 0;
+      const scale = Number(config.scale) || 1;
+      // 没有气泡（h = 0，容器是 display:none）→ 留白收回去。
+      const want = h > 0 ? Math.min(Math.round(h + BUBBLE_GAP * scale), Math.round(HEADROOM_MAX * scale)) : 0;
+      // 变化不到 2px 不报（主进程那边自己也有 1px 的门槛）。
+      if (Math.abs(want - headroomPx) < 2) return;
+      headroomPx = want;
+      if (api.setHeadroom) api.setHeadroom(want);
+    }, 60);
+  }
 
   // 界面风格（glass 液态玻璃 / doodle 涂鸦）。气泡的配色跟着它走 ——
   // 见 assets/agent-bubble-themes.css。
@@ -133,10 +185,17 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     return true;
   }
 
+  // 配置里存的是字符串（Rust `config::Config` 里就是 String），cat.ts 要的是字面量联合。
+  // 不认得的值退回默认 —— 免得一个手改坏的配置项把渲染层带进未定义行为。
+  const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T =>
+    (allowed as readonly string[]).includes(String(v)) ? (v as T) : fallback;
+
   function applyConfig(next: PetConfig | null | undefined) {
     config = { ...DEFAULT, ...next };
-    const en = config.language === 'en';
-    document.documentElement.lang = en ? 'en' : 'zh-CN';
+    // 语言：具体语言直接用，`auto` / 写坏了看浏览器（见 i18n.ts 的 resolveLang）。
+    lang = resolveLang(config.language);
+    const en = lang === 'en';
+    document.documentElement.lang = lang;
     applyUiTheme(config.skinUi);
     stage.setAttribute('aria-label', en ? 'LittleThing live demo' : '小叽的现场演示');
     // 保密模式被关掉时，立刻结束当前的保密表演
@@ -156,7 +215,11 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
       sleepMinutes: config.sleepMinutes,
       // 「允许鼠标躁动」：开关 + 强度（存 0..1）。
       mouseJitter: !!config.mouseJitter,
-      mouseJitterAmount: config.mouseJitterAmount
+      mouseJitterAmount: config.mouseJitterAmount,
+      // 键盘布局（65 / 98 / 108）、键盘朝向（朝猫 / 朝观众）、帧率上限（auto / 60 / 30）。
+      keyboardLayout: oneOf(config.keyboardLayout, ['65', '98', '108'], '65'),
+      keyboardFacing: oneOf(config.keyboardFacing, ['cat', 'viewer'], 'cat'),
+      fpsCap: oneOf(config.fpsCap, ['auto', '60', '30'], 'auto')
     });
     // 桌具配色（键帽 / 键托 / 鼠标身）。
     //
@@ -177,9 +240,17 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     //
     // 音符/歌词是 DOM 元素，不跟着 three.js 的相机走 ——
     // 用一个 CSS 变量把倍数告诉样式表，字号和飘的距离自己乘上去。
-    stage.style.setProperty('--scene-scale', String(Number(config.scale) || 1));
+    //
+    // ⚠️ 打在 <html> 上而不是 #stage 上：气泡栈已经搬到 stage 外面了，
+    //   继承不到 stage 上的变量；stage 里的东西（音符、歌词、思考气泡）照样能继承。
+    const scale = Number(config.scale) || 1;
+    document.documentElement.style.setProperty('--scene-scale', String(scale));
+    // 气泡底边离舞台顶的间隙（agent-bubble-core.css 用它算 bottom）。
+    document.documentElement.style.setProperty('--bubble-gap', (BUBBLE_GAP * scale).toFixed(2) + 'px');
     // 换了语言，气泡上的字也要跟着变 —— 气泡自己记着上一次的状态。
-    if (bubbles) bubbles.setLang(en ? 'en' : 'zh');
+    if (bubbles) bubbles.setLang(lang);
+    // 缩放变了 → 舞台高度、间隙都变了，重新量一次气泡留白。
+    scheduleHeadroom();
   }
   applyConfig(config);
   api.onConfig(applyConfig);
@@ -199,7 +270,14 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
   // ⚠ `bubbles` 是在上面（applyConfig 之前）声明的 —— 换语言时要重画气泡，
   //   而 applyConfig 在这行之前就已经跑过一次了。
   const bubbleHost = document.getElementById('agentBubbles') as HTMLElement | null;
-  bubbles = bubbleHost ? createAgentBubbles(bubbleHost) : null;
+  bubbles = bubbleHost ? createAgentBubbles(bubbleHost, bubbleText) : null;
+  // 气泡栈的高度变了（冒出一行 / 收掉一行）→ 重新量一次留白报给主进程。
+  //
+  // ⚠️ 量的是**容器**（#agentBubbles）的矩形：它自己没有 transform 动画，
+  //   子气泡那个上下飘的动画（hpBubbleBob）不会让这个高度来回抖。
+  if (bubbleHost && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => scheduleHeadroom()).observe(bubbleHost);
+  }
   function showAgentState(payload: AgentStatePayload) {
     const p: Partial<AgentStatePayload> = payload || {};
     const s = (p.state === 'working' || p.state === 'thinking' || p.state === 'waiting'
@@ -209,7 +287,7 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     // 气泡上的文字用的是同一个分类（agent-bubble.js 里 activityOf）。
     if (cat.setAgentState) cat.setAgentState(s, activityOf(p.detail || ''));
     // 气泡画什么、叠几个，全在 assets/agent-bubble.js 里（试用页用的是同一份）。
-    if (bubbles) bubbles.update(p, config.language === 'en' ? 'en' : 'zh');
+    if (bubbles) bubbles.update(p, lang);
   }
   if (api.onAgentState) {
     api.onAgentState(payload => {
@@ -222,6 +300,34 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
   // ⚠️ 只改外观，不往回存 —— 主进程已经存过了，再存一遍会引发「广播 → 又广播」的回环。
   if (api.onUiThemeChanged) {
     api.onUiThemeChanged(theme => applyUiTheme(theme));
+  }
+
+  // ---------- 电源 / 动作 / 显隐（后端推过来的） ----------
+  //
+  // `pet:power`：后端每秒最多推一次（只在变了的时候推），
+  // 里面是「要不要降频」（全屏看视频 / 电池省电…）。这里只管转给 cat.ts。
+  if (api.onPower) {
+    api.onPower(p => {
+      cat.setThrottle(!!(p && p.throttle));
+    });
+  }
+  // `pet:action`：后端 / 托盘 / 快捷键让猫做一个动作（挥手、打哈欠…）。
+  if (api.onAction) {
+    api.onAction(({ name }) => {
+      cat.triggerAction(String(name || ''));
+    });
+  }
+  // `pet:visibility`：窗口被 hide()（用户按了隐藏 / 暂停监听 / 全屏让位）之后又 show()。
+  //
+  // 这里**什么都不用做**：渲染循环整个在 cat.ts 里（rAF 全速档 + 空闲时 setTimeout 续命），
+  // 窗口隐藏时浏览器自己就不派 rAF，重新显示时那条链会自己接上；
+  // cat.ts 没有、也不需要一个「恢复渲染」的入口（它里面也没有 visibilitychange 处理）。
+  // 留一个 debug 记录，方便排查「唤醒之后猫不动」这类问题时确认事件到过。
+  if (api.onVisibility) {
+    api.onVisibility(v => {
+      if (api.debug) api.debug('visibility visible=' + !!(v && v.visible) +
+        ' paused=' + !!(v && v.paused) + ' yielded=' + !!(v && v.yielded));
+    });
   }
 
   // ---------- 输入跟随 ----------
@@ -392,7 +498,15 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
       }
       if (type === 'mousemove') {
         // 外部光标位置也要喂给 cat.js，眼睛和头部才会跟着看。
-        if (cat.setPointer) cat.setPointer(localX, localY);
+        //
+        // ⚠️ localX / localY 是相对**窗口左上角**的（input.rs 里拿屏幕坐标减窗口
+        // outer_position）。窗口因为气泡留白比猫的画面高出 headroomPx，
+        // 而 cat.setPointer 收的是视口坐标（它自己减掉 stage 的矩形）——
+        // 所以这里要先把留白减掉，否则窗口一撑高猫的眼睛就跟着往下偏。
+        //
+        // （`?? 0` 是为了跟以前一样：没有本地坐标的后端（Linux）给的是 null，
+        //   原来直接传进去也是按 0 算的。）
+        if (cat.setPointer) cat.setPointer(localX, (localY ?? 0) - headroomPx);
         // 把**屏幕坐标**也传下去：cat.js 要靠它做抖动过滤
         // （小于 3px 的移动不算「光标在动」，否则降频会被桌面微震打断）。
         cat.mouseMoved(x, y);

@@ -18,6 +18,9 @@ use crate::hotkey::Modifiers;
 #[cfg(target_os = "linux")]
 #[path = "input_linux.rs"]
 mod linux;
+#[cfg(target_os = "linux")]
+#[path = "input_evdev.rs"]
+mod evdev;
 
 /// 触发一个快捷键动作。
 ///
@@ -50,6 +53,7 @@ fn run_hotkey(app: &AppHandle, action: Action) {
     std::thread::spawn(move || match action {
         Action::OpenSettings => crate::create_settings_window(&app),
         Action::TogglePet => crate::toggle_pet(&app),
+        Action::TogglePause => crate::toggle_pause(&app),
     });
 }
 
@@ -194,6 +198,9 @@ pub struct InputController {
     ///   那是主线程的锁，锁竞争会把输入线程卡住。
     ///   用户改了快捷键时调 `set_hotkeys` 换内容即可，**不用重启 hook**。
     hotkeys: Shared,
+    /// macOS：每块键盘的修饰键重映射（共享给 tap 线程，不用重启 tap）。
+    #[cfg(target_os = "macos")]
+    remap: Arc<std::sync::Mutex<crate::mac_remap::Mapper>>,
 }
 
 impl InputController {
@@ -217,7 +224,22 @@ impl InputController {
             hotkeys: Shared::new(HotkeySet::from_config(
                 crate::hotkey::DEFAULT_OPEN_SETTINGS,
                 crate::hotkey::DEFAULT_TOGGLE_PET,
+                crate::hotkey::DEFAULT_TOGGLE_PAUSE,
             )),
+            #[cfg(target_os = "macos")]
+            remap: Arc::new(std::sync::Mutex::new(crate::mac_remap::Mapper::new())),
+        }
+    }
+
+    /// 换掉 macOS 的修饰键重映射规则（用户改了设置时调）。
+    ///
+    /// 不用重启 tap —— 回调每次都读这份共享状态。规则一变就把「按着哪些键」
+    /// 清空：旧规则下按着的键在新规则下算哪颗已经说不清了。
+    #[cfg(target_os = "macos")]
+    pub fn set_remap(&mut self, rules: Vec<crate::config::RemapRule>) {
+        if let Ok(mut m) = self.remap.lock() {
+            m.reset();
+            m.set_rules(rules);
         }
     }
 
@@ -428,10 +450,34 @@ impl InputController {
             // X11 有 XRecord，能录全局输入；Wayland 录不全（只能看见 X11 客户端），
             // 所以**如实说「不支持」**，别让用户以为是自己装错了。
             let server = linux::display_server();
-            let x11 = server == "x11";
+            let x11 = server == "x11" && linux::has_x11_display();
+            if x11 {
+                return InputStatus {
+                    running: self.is_running(),
+                    backend: "xrecord".to_string(),
+                    last_error: last_error.clone(),
+                    degraded: false,
+                    want_keyboard: self.want_keyboard,
+                    want_mouse: self.want_mouse,
+                    stats,
+                    capability: InputCapability {
+                        platform: "linux".to_string(),
+                        backend: "xrecord".to_string(),
+                        supported: true,
+                        reason: String::new(),
+                        // Linux 上没有「输入监控」那一说 —— X11 的 XRecord 不需要授权。
+                        needs_permission: false,
+                        display_server: server,
+                        permission: String::new(),
+                    },
+                };
+            }
+            // Wayland（或者压根没有 X 显示）→ 换一条路：直接读 /dev/input/event*。
+            let started = evdev::is_started();
+            let running = self.is_running() && started;
             return InputStatus {
-                running: self.is_running() && x11,
-                backend: if x11 { "xrecord" } else { "none" }.to_string(),
+                running,
+                backend: if started { "evdev" } else { "none" }.to_string(),
                 last_error: last_error.clone(),
                 degraded: false,
                 want_keyboard: self.want_keyboard,
@@ -439,15 +485,17 @@ impl InputController {
                 stats,
                 capability: InputCapability {
                     platform: "linux".to_string(),
-                    backend: if x11 { "xrecord" } else { "none" }.to_string(),
-                    supported: x11,
-                    reason: if x11 {
+                    backend: if started { "evdev" } else { "none" }.to_string(),
+                    supported: true,
+                    reason: if running {
                         String::new()
+                    } else if !last_error.is_empty() {
+                        last_error.clone()
                     } else {
-                        "waylandUnsupported".to_string()
+                        "evdevNotStarted".to_string()
                     },
-                    // Linux 上没有「输入监控」那一说 —— X11 的 XRecord 不需要授权。
-                    needs_permission: false,
+                    // evdev 要用户把自己加进 `input` 组（人话在 `permission_hint()`）。
+                    needs_permission: !running && evdev::permission_hint().is_some(),
                     display_server: server,
                     permission: String::new(),
                 },
@@ -510,14 +558,22 @@ impl InputController {
         // Linux：XRecord 那条线程阻塞在 enable 里，
         // 得先把上下文关掉把它叫醒，否则线程退不出来。
         #[cfg(target_os = "linux")]
-        linux::stop();
+        {
+            linux::stop();
+            evdev::stop();
+        }
         self.want_keyboard = false;
         self.want_mouse = false;
     }
 
     pub fn start(&mut self, app: AppHandle, want_keyboard: bool, want_mouse: bool) {
         self.stop();
-        if !want_keyboard && !want_mouse {
+        // 两个都不想要、也没有生效的快捷键 —— 什么都不用装。
+        //
+        // ⚠️ 只看「两个都不想要」是不够的：暂停监听（防反作弊）时就是
+        //    `start(app, false, false)`，而这时候**必须**留着键盘那一路
+        //    （只要有快捷键），不然用户按「恢复」键没反应。
+        if !want_keyboard && !want_mouse && !self.hotkeys.any_enabled() {
             return;
         }
         self.want_keyboard = want_keyboard;
@@ -560,6 +616,7 @@ impl InputController {
                 self.stats_mouse.clone(),
                 self.hotkeys.clone(),
                 hotkey_kb,
+                self.remap.clone(),
             );
             match tap {
                 None => {
@@ -673,36 +730,84 @@ impl InputController {
         }
         #[cfg(target_os = "linux")]
         {
-            // Linux 上没有授权这一说 —— X11 的 XRecord 直接就能录。
-            // Wayland 那边起不来（只能录到 X11 客户端的一半），
-            // `linux::start` 会返回 None，如实报「不支持」。
             let hotkey_kb = self.hotkeys.any_enabled();
-            let started = linux::start(
-                app,
-                flag,
-                want_keyboard,
-                want_mouse,
-                self.stats_key.clone(),
-                self.stats_mouse.clone(),
-                self.hotkeys.clone(),
-                hotkey_kb,
-            );
-            match started {
-                None => {
-                    self.stop_flag = None;
-                    self.last_error = "waylandUnsupported".to_string();
-                    crate::config::debug_log(
-                        "linux: 全局键鼠没起来（Wayland 会话，XRecord 只录得到 X11 客户端）",
-                    );
-                }
-                Some(s) => {
-                    if !s.ok && !s.reason.is_empty() {
-                        self.last_error = s.reason.to_string();
-                        crate::config::debug_log(&format!(
-                            "linux: 全局键鼠没起来（{}）",
-                            s.reason
-                        ));
+            let x11 = linux::display_server() == "x11" && linux::has_x11_display();
+            if x11 {
+                // X11：XRecord 直接就能录，不需要任何授权。
+                let started = linux::start(
+                    app,
+                    flag,
+                    want_keyboard,
+                    want_mouse,
+                    self.stats_key.clone(),
+                    self.stats_mouse.clone(),
+                    self.hotkeys.clone(),
+                    hotkey_kb,
+                );
+                match started {
+                    None => {
+                        self.stop_flag = None;
+                        self.last_error = "x11Unavailable".to_string();
+                        crate::config::debug_log("linux: X11 的 XRecord 没起来");
                     }
+                    Some(s) => {
+                        if !s.ok && !s.reason.is_empty() {
+                            self.last_error = s.reason.to_string();
+                            crate::config::debug_log(&format!(
+                                "linux: 全局键鼠没起来（{}）",
+                                s.reason
+                            ));
+                        }
+                    }
+                }
+            } else {
+                // Wayland / 没有 X 显示：直接读 /dev/input/event*（只读旁观，
+                // 绝不 EVIOCGRAB —— 一抓用户的键盘就废一半）。
+                let (ev_tx, ev_rx) = std::sync::mpsc::channel::<evdev::Event>();
+                let (tx, rx) = std::sync::mpsc::channel::<linux::Event>();
+                let started = evdev::start(ev_tx);
+                // evdev 的 Event 跟 XRecord 的是两套类型（形状一样），转发一下 ——
+                // 后面「判快捷键 / 发前端 / 去重 / 节流」那套逻辑只有一份（linux::worker）。
+                std::thread::spawn(move || {
+                    while let Ok(ev) = ev_rx.recv() {
+                        let _ = tx.send(match ev {
+                            evdev::Event::Key { down, code } => linux::Event::Key { down, code },
+                            evdev::Event::Button { down, button } => {
+                                linux::Event::Button { down, button }
+                            }
+                            evdev::Event::Move { x, y } => linux::Event::Move { x, y },
+                        });
+                    }
+                });
+                let stats_key = self.stats_key.clone();
+                let stats_mouse = self.stats_mouse.clone();
+                let hotkeys = self.hotkeys.clone();
+                std::thread::spawn(move || {
+                    linux::worker(
+                        app,
+                        rx,
+                        flag,
+                        want_keyboard,
+                        want_mouse,
+                        stats_key,
+                        stats_mouse,
+                        hotkeys,
+                    );
+                });
+                let need_kb = want_keyboard || hotkey_kb;
+                if !started.reason.is_empty() {
+                    self.last_error = started.reason.to_string();
+                } else if need_kb && !started.keyboard_ok {
+                    self.last_error = "noKeyboardDevice".to_string();
+                } else if want_mouse && !started.mouse_ok {
+                    self.last_error = "noMouseDevice".to_string();
+                }
+                if !self.last_error.is_empty() {
+                    crate::config::debug_log(&format!(
+                        "linux: evdev 没起来（{}）设备：{}",
+                        self.last_error,
+                        evdev::describe_devices().join(" | ")
+                    ));
                 }
             }
         }
@@ -720,6 +825,10 @@ pub fn get_cursor_pos() -> Option<(f64, f64)> {
     }
     #[cfg(target_os = "linux")]
     {
+        // evdev 那条路自己记着光标（从屏幕中心起步）；XRecord 那条用 X 的。
+        if evdev::is_started() {
+            return evdev::cursor_pos();
+        }
         return linux::cursor_pos();
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -830,10 +939,76 @@ pub fn emit_mouse_move(app: &AppHandle, x: f64, y: f64) {
     );
 }
 
+/// macOS 的诊断信息（两种授权 + 见过的键盘类型）。其它平台没有 → `None`。
+pub fn diagnostic() -> Option<serde_json::Value> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(macos::diagnostic())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 「学习」模式开关：开着的时候 tap 会记下用户按下的那颗物理修饰键。
+pub fn learn_modifier(on: bool) {
+    #[cfg(target_os = "macos")]
+    macos::set_learn(on);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on;
+}
+
+/// 学习结果：`(物理键名, 键盘类型号)`。
+pub fn learned_modifier() -> Option<(String, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::learned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 把本 app 的 macOS 授权重置掉（「输入监控」+「辅助功能」）。
+///
+/// `tccutil reset` 删的是**本 app 自己的**授权记录，不需要 sudo。
+/// 重置之后用户得重新去「系统设置 → 隐私与安全性」里加一遍。
+pub fn reset_permissions(bundle_id: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut report = String::new();
+        for service in ["ListenEvent", "Accessibility"] {
+            match std::process::Command::new("/usr/bin/tccutil")
+                .args(["reset", service, bundle_id])
+                .output()
+            {
+                Ok(out) => {
+                    if out.status.success() {
+                        report.push_str(&format!("{}: ok\n", service));
+                    } else {
+                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        report.push_str(&format!("{}: {}\n", service, err));
+                    }
+                }
+                Err(e) => return Err(format!("tccutil: {}", e)),
+            }
+        }
+        Ok(report)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bundle_id;
+        Err("unsupported".to_string())
+    }
+}
+
 // ============================ macOS ============================
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
+    use crate::mac_remap::{Mapper, Phys};
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::sync::mpsc;
@@ -1099,6 +1274,49 @@ mod macos {
         stats_mouse: Arc<AtomicU64>,
         /// 当前生效的全局快捷键（共享，用户改设置时主线程会换内容）。
         hotkeys: Shared,
+        /// 修饰键重映射（共享，用户改设置时主线程会换内容）。
+        remap: Arc<std::sync::Mutex<Mapper>>,
+    }
+
+    const K_CG_EVENT_KEYBOARD_TYPE: u32 = 37;
+
+    /// 「学习」模式：开着的时候，用户按下的第一颗物理修饰键会被记下来
+    /// （设置页用它来填「哪块键盘 / 哪颗键」，不用用户自己猜编号）。
+    static LEARN: AtomicBool = AtomicBool::new(false);
+    static LEARNED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    /// 见过的键盘类型（设置页显示出来，用户照着填规则里的 `device`）。
+    static SEEN_TYPES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+    fn note_keyboard_type(device: i64) {
+        if device <= 0 {
+            return;
+        }
+        if let Ok(mut v) = SEEN_TYPES.lock() {
+            if !v.contains(&device) {
+                v.push(device);
+                if v.len() > 16 {
+                    v.remove(0);
+                }
+            }
+        }
+    }
+
+    /// 诊断面板：macOS 的两种授权 + 见过的键盘类型。
+    pub fn diagnostic() -> serde_json::Value {
+        serde_json::json!({
+            "listen": can_listen(),
+            "accessibility": is_trusted(),
+            "listenKind": listen_permission_kind(),
+            "keyboardTypes": SEEN_TYPES.lock().map(|v| v.clone()).unwrap_or_default(),
+        })
+    }
+
+    pub fn set_learn(on: bool) {
+        LEARN.store(on, Ordering::Relaxed);
+    }
+
+    pub fn learned() -> Option<(String, String)> {
+        LEARNED.lock().ok().and_then(|v| v.clone())
     }
 
     // CGEventFlags 里的修饰键位。
@@ -1169,7 +1387,13 @@ mod macos {
                     //    「Ctrl 卡在按下」的状态，之后按什么键都像多按了 Ctrl。
                     if let Some(action) = ctx.hotkeys.match_key(
                         code,
-                        modifiers_from_flags(unsafe { CGEventGetFlags(event) }),
+                        modifiers_from_flags({
+                            let raw = unsafe { CGEventGetFlags(event) };
+                            match ctx.remap.lock() {
+                                Ok(m) => m.flags(raw),
+                                Err(e) => e.into_inner().flags(raw),
+                            }
+                        }),
                         is_down,
                     ) {
                         run_hotkey(&ctx.app, action);
@@ -1198,29 +1422,66 @@ mod macos {
                     }
                 }
             }
-            K_CG_EVENT_FLAGS_CHANGED if ctx.want_keyboard => {
+            K_CG_EVENT_FLAGS_CHANGED => {
                 let flags = unsafe { CGEventGetFlags(event) };
-                let prev = ctx.last_flags;
-                ctx.last_flags = flags;
-                let checks: &[(u64, &'static str)] = &[
-                    (FLAG_SHIFT, "ShiftLeft"),
-                    (FLAG_CONTROL, "ControlLeft"),
-                    (FLAG_ALT, "AltLeft"),
-                    (FLAG_META, "MetaLeft"),
-                ];
-                for &(mask, code) in checks {
-                    let was = (prev & mask) != 0;
-                    let now_on = (flags & mask) != 0;
-                    if was != now_on {
-                        let _ = ctx.app.emit(
-                            "pet:global-key",
-                            KeyPayload {
-                                kind: if now_on { "down" } else { "up" },
-                                code,
-                            },
-                        );
+                let keycode =
+                    unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_KEY_CODE) } as u16;
+                let device = unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_KEYBOARD_TYPE) };
+                note_keyboard_type(device);
+                let phys = Phys::from_keycode(keycode);
+
+                // 「学习」模式：记下用户按下的这颗物理修饰键和它所在的键盘。
+                if LEARN.load(Ordering::Relaxed) {
+                    if let Some(p) = phys {
+                        if let Ok(mut slot) = LEARNED.lock() {
+                            *slot = Some((p.name().to_string(), device.to_string()));
+                        }
+                        LEARN.store(false, Ordering::Relaxed);
+                        let _ = ctx.app.emit("input:learned", ());
                     }
                 }
+
+                let mut mapper = ctx.remap.lock().unwrap_or_else(|e| e.into_inner());
+                if mapper.is_active() {
+                    // 有重映射规则：自己跟踪每一颗物理修饰键，
+                    // 浮窗上亮的是**映射之后**的那颗。
+                    if let Some(p) = phys {
+                        let down = mapper.transition(p, flags);
+                        if let Some(code) = mapper.update(p, down, device) {
+                            if ctx.want_keyboard {
+                                let _ = ctx.app.emit(
+                                    "pet:global-key",
+                                    KeyPayload {
+                                        kind: if down { "down" } else { "up" },
+                                        code,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                } else if ctx.want_keyboard {
+                    let prev = ctx.last_flags;
+                    let checks: &[(u64, &'static str)] = &[
+                        (FLAG_SHIFT, "ShiftLeft"),
+                        (FLAG_CONTROL, "ControlLeft"),
+                        (FLAG_ALT, "AltLeft"),
+                        (FLAG_META, "MetaLeft"),
+                    ];
+                    for &(mask, code) in checks {
+                        let was = (prev & mask) != 0;
+                        let now_on = (flags & mask) != 0;
+                        if was != now_on {
+                            let _ = ctx.app.emit(
+                                "pet:global-key",
+                                KeyPayload {
+                                    kind: if now_on { "down" } else { "up" },
+                                    code,
+                                },
+                            );
+                        }
+                    }
+                }
+                ctx.last_flags = flags;
             }
             // ⚠️ 这个分支现在**不会触发** —— ms_mask 里没有 MOUSE_MOVED 了。
             //    光标位置改由 main.rs 的 16ms 轮询负责（不需要任何授权）。
@@ -1293,6 +1554,7 @@ mod macos {
         stats_mouse: Arc<AtomicU64>,
         hotkeys: Shared,
         hotkey_kb: bool,
+        remap: Arc<std::sync::Mutex<Mapper>>,
     ) -> Option<TapStart> {
         let (tx, rx) = mpsc::channel::<TapStart>();
         std::thread::spawn(move || unsafe {
@@ -1348,6 +1610,7 @@ mod macos {
                 stats_key,
                 stats_mouse,
                 hotkeys,
+                remap,
             }));
 
             // tap 放在 **session** 层（kCGSessionEventTap）。

@@ -92,10 +92,9 @@
         </span>
       </label>
       <label class="row"><span data-i18n="language">界面语言</span>
-        <select id="language">
-          <option value="zh">简体中文</option>
-          <option value="en">English</option>
-        </select>
+        <!-- 选项由 settings.ts 从 i18n.ts 的 LANG_OPTIONS 生成：
+             「跟随系统」+ 九种语言。加语言只改 i18n.ts，不动这个文件。 -->
+        <select id="language"></select>
       </label>
       <label class="row"><span data-i18n="coat">毛色</span>
       <!-- 皮肤列表由 assets/skins.js 的 COATS 生成，不再硬编码在这里。
@@ -119,6 +118,20 @@
     <label class="row"><span data-i18n="showKeyboard">显示键盘</span><input id="showKeyboard" type="checkbox"></label>
     <label class="row"><span data-i18n="showMouse">显示鼠标</span><input id="showMouse" type="checkbox"></label>
     <label class="row"><span data-i18n="leftMouse">左手鼠标布局</span><input id="leftMouse" type="checkbox"></label>
+    <!-- 键盘配列 / 朝向：只是「键盘长什么样」，所以跟显示键盘放一起。 -->
+    <label class="row"><span data-i18n="keyboardLayout">键盘配列</span>
+      <select id="keyboardLayout">
+        <option value="65" data-i18n="kbLayout65">65%（紧凑）</option>
+        <option value="98" data-i18n="kbLayout98">98 键</option>
+        <option value="108" data-i18n="kbLayout108">108 键（全尺寸）</option>
+      </select>
+    </label>
+    <label class="row"><span data-i18n="keyboardFacing">键盘朝向</span>
+      <select id="keyboardFacing">
+        <option value="cat" data-i18n="kbFacingCat">面向猫</option>
+        <option value="viewer" data-i18n="kbFacingViewer">面向观众</option>
+      </select>
+    </label>
     <!-- 桌具配色：键帽、键托、鼠标身。
          ⚠️ 这三个是**全局**设置，不跟着皮肤走 —— 桌子是桌子，猫是猫，
            换一件毛色不该把用户的桌子也换掉。
@@ -183,6 +196,86 @@
     <label class="row"><span data-i18n="debug">启用诊断日志</span><input id="debug" type="checkbox"></label>
   </div>
 
+  <!-- 窗口：显示器绑定 / 帧率 / 全屏退让 / 穿透锁定 / 暂停监听。
+       这几项管的都是「窗口在屏幕上怎么表现」，跟上面的「行为」不是一回事，
+       所以单独一组。 -->
+  <div class="group">
+    <h2 data-i18n="windowGroup">窗口</h2>
+    <!-- 显示器下拉框的选项由 settings.ts 现填（要先问后端有哪些显示器）。
+         选项里可能有一条 disabled 的「未连接」—— 保存时不能因为显示器拔了就悄悄改掉绑定。 -->
+    <label class="row"><span data-i18n="monitor">显示器绑定</span>
+      <select id="monitor"></select>
+    </label>
+    <label class="row"><span data-i18n="fpsCap">帧率上限</span>
+      <select id="fpsCap">
+        <option value="auto" data-i18n="fpsAuto">自动</option>
+        <option value="60" data-i18n="fps60">60 帧</option>
+        <option value="30" data-i18n="fps30">30 帧</option>
+      </select>
+    </label>
+    <p class="tip hint" data-i18n="fpsCapHint">选「自动」时，前台是全屏游戏或 CAD 类软件（AutoCAD、Revit、SolidWorks、Blender、FreeCAD、KiCad…）会自动把小猫降到 30 帧。</p>
+    <label class="row"><span data-i18n="fullscreenYield">全屏自动退让</span><input id="fullscreenYield" type="checkbox"></label>
+    <label class="row"><span data-i18n="clickThroughLock">穿透锁定</span><input id="clickThroughLock" type="checkbox"></label>
+    <p class="tip hint" data-i18n="clickThroughLockHint">打开后整个窗口不接鼠标，按住 Alt（macOS 上是 Option）才能临时和小猫互动。</p>
+    <!-- 暂停监听并隐藏：防反作弊用的那条快捷键。空 = 禁用。 -->
+    <label class="row"><span data-i18n="hotkeyTogglePause">快捷键：暂停监听并隐藏</span>
+      <input id="hotkeyTogglePause" type="text" placeholder="Ctrl+Alt+P" spellcheck="false" autocomplete="off">
+    </label>
+    <label class="row"><span data-i18n="pauseOnAnticheat">占用检测</span><input id="pauseOnAnticheat" type="checkbox"></label>
+    <p class="tip hint" data-i18n="pauseOnAnticheatHint">前台是带反作弊的游戏时自动暂停；暂停期间会卸载全局键鼠监听并把小猫藏起来。</p>
+  </div>
+
+  <!-- 管理员（仅 Windows）。
+       ⚠️ 整组默认 hidden：只有后端说「这台机器支持以管理员身份重启」才显示。
+         Linux / macOS 上没有计划任务那套东西，显示出来只会让人点了没反应。 -->
+  <div class="group" id="adminGroup" hidden>
+    <h2 data-i18n="adminGroup">管理员（仅 Windows）</h2>
+    <label class="row"><span data-i18n="autostartAdmin">以管理员身份自启</span><input id="autostartAdmin" type="checkbox"></label>
+    <p class="tip hint" data-i18n="autostartAdminHint">勾上后，开机自启改用「最高权限」的计划任务（不再用普通的自启项）；注册时会弹一次 UAC。</p>
+    <div class="rowline">
+      <!-- 已经提权跑着的时候这个按钮没意义，换成一句「已以管理员身份运行」。 -->
+      <button id="relaunchAdmin" type="button" data-i18n="relaunchAdmin">以管理员身份重启</button>
+      <span class="rowmsg" id="adminRunning" data-i18n="adminRunning" hidden>已以管理员身份运行</span>
+      <span class="rowmsg" id="adminMsg"></span>
+    </div>
+  </div>
+
+  <!-- MCP server：给别的 AI 客户端一个改设置 / 换皮肤的口子。
+       ⚠️ 没有任何认证 —— 文案里必须说清楚，别让人以为它只在局域网内可见。 -->
+  <div class="group">
+    <h2 data-i18n="mcpGroup">MCP server</h2>
+    <label class="row"><span data-i18n="mcpEnabled">启用 MCP server</span><input id="mcpEnabled" type="checkbox"></label>
+    <p class="tip hint" id="mcpAddress"></p>
+    <p class="tip hint warn" data-i18n="mcpWarning">⚠️ 这个服务没有任何认证：开着的时候，本机上任何进程都能改小叽的设置和皮肤。不要把端口转发到局域网或公网。</p>
+    <p class="tip hint" data-i18n="mcpSaveHint">开关在点「保存」之后才生效（后端那时才启动或停止服务）。</p>
+  </div>
+
+  <!-- macOS 工具：输入授权的诊断 / 修复，以及修饰键重映射。
+       ⚠️ 整组默认 hidden —— 只有 macOS 上才显示（settings.ts 里按 UA 判断）。
+         这些按钮在别的系统上全是空操作。 -->
+  <div class="group" id="macGroup" hidden>
+    <h2 data-i18n="macGroup">macOS 工具</h2>
+    <div class="inputStatus show" id="macDiagBox">
+      <div class="st-detail" id="macDiag"></div>
+    </div>
+    <div class="rowline">
+      <button id="macReconnect" type="button" data-i18n="macReconnect">重新连接</button>
+      <button id="macResetPerms" type="button" data-i18n="macResetPerms">重置权限</button>
+    </div>
+    <div class="inputStatus" id="macMsgBox">
+      <div class="st-detail" id="macMsg"></div>
+    </div>
+    <h3 class="subhead" data-i18n="macRemapTitle">修饰键重映射</h3>
+    <p class="tip hint" data-i18n="macRemapHint">只改小叽自己怎么理解修饰键（它的快捷键、哪些修饰键会亮起来）；系统范围的行为要用 Karabiner 这类工具。</p>
+    <!-- 规则行由 settings.ts 按 cfg.macRemap 现画。 -->
+    <div id="macRemapList"></div>
+    <div class="rowline">
+      <button id="macRemapAdd" type="button" data-i18n="macRemapAdd">添加规则</button>
+      <button id="macRemapLearn" type="button" data-i18n="macRemapLearn">按下你想改的那颗键</button>
+      <span class="rowmsg" id="macRemapMsg"></span>
+    </div>
+  </div>
+
   <!-- 自动更新。
        ⚠️ 只有用户点了「检查更新」才会联网 —— 小叽是常驻桌宠，
          开机就偷偷去问版本号不合适。
@@ -214,9 +307,16 @@
       <div class="st-title"><span class="dot"></span><span id="agentStatusTitle"></span></div>
       <div class="st-detail" id="agentStatusDetail"></div>
     </div>
-    <label class="row"><span data-i18n="agentHook">Claude Code hook</span>
-      <button id="agentHookBtn" type="button">安装 hook</button>
-    </label>
+    <!-- 每个客户端一行：名字 + 设置文件路径（小字）+ 装 / 卸按钮。
+         行由 settings.ts 按 status.targets 现画（claude / cursor / antigravity / copilot）。
+         ⚠️ 装 hook 是**用户的决定** —— 只有按钮，绝不自动装。 -->
+    <div id="agentTargets"></div>
+    <div class="rowline">
+      <button id="agentPromptBtn" type="button" data-i18n="agentCopyPrompt">复制提示词</button>
+      <span class="rowmsg" id="agentPromptMsg"></span>
+    </div>
+    <!-- 剪贴板拿不到时退到这里：把提示词摆出来让用户自己选中复制。 -->
+    <textarea id="agentPromptBox" class="prompt" readonly hidden></textarea>
   </div>
 
   <div class="actions">

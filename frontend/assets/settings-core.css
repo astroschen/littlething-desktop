@@ -138,3 +138,65 @@ button:disabled { opacity: .45; cursor: default; }
 .ui-btn[aria-pressed="true"] { opacity: 1; }
 /* 图标：两套风格各一个 */
 .ui-btn .ico { width: 18px; height: 18px; display: block; }
+
+/* ---------- 窗口 / 管理员 / MCP / macOS 工具 ----------
+   这一节只管**结构**；颜色一律走 ui-theme-vars.css 里的语义变量，
+   这样 glass / doodle 两套主题不用各写一遍。 */
+
+/* 紧跟在某一行下面的说明文字。
+   页脚那个 .tip 的 margin-top 是 12px（它前面是一整组按钮），
+   行内说明不能有这么大空隙，否则一个开关后面拖一大片空白。 */
+.tip.hint { margin: 2px 0 6px; }
+/* 警告：MCP server 没有认证那句。用语义里的 danger，
+   不写死红色 —— 两套主题的危险色不一样。 */
+.tip.hint.warn { color: var(--ui-danger); }
+
+/* 一行里并排放几个按钮 + 一句结果说明（「已复制」「重启失败：…」）。
+   不用 label.row：那一行的 span:first-child 会被拉伸成 flex:1，
+   而且 label 里的按钮点起来会触发它自己的勾选框。 */
+.rowline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 3px 0; }
+.rowline button { font-size: 13px; padding: 5px 12px; }
+/* 结果说明：允许换行，别让它把按钮顶出窗口。 */
+.rowmsg { font-size: 12.5px; color: var(--ui-text-2); min-width: 0; overflow-wrap: anywhere; }
+
+/* 组内的小标题（macOS 工具里的「修饰键重映射」）。
+   现有的 h2 是分组标题，层级再往下一级用 h3 + 小一号字。 */
+.subhead { font-size: 13px; margin: 14px 0 4px; }
+
+/* 提示词文本框：只在剪贴板拿不到时出现，让用户自己选中复制。
+   ⚠️ 主题里没有 textarea 的规则（只有 select / input），所以底色和边框要自己给。 */
+textarea.prompt {
+  display: block;
+  width: 100%;
+  min-height: 110px;
+  margin-top: 6px;
+  padding: 8px;
+  box-sizing: border-box;
+  font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace;
+  border: 1.5px solid var(--ui-stroke);
+  border-radius: 8px;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  resize: vertical;
+}
+
+/* AI 伴侣：每个客户端一行（名字 + 设置文件路径小字 + 装/卸按钮）。
+   路径可能很长（~/.cursor/hooks.json 之类），所以让它能断行，
+   别把按钮挤成两行。 */
+.agent-target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+}
+.agent-target .who { flex: 1; min-width: 0; }
+.agent-target .path { display: block; font-size: 12px; color: var(--ui-text-2); overflow-wrap: anywhere; }
+.agent-target .why { display: block; font-size: 12px; color: var(--ui-text-3); overflow-wrap: anywhere; }
+.agent-target button { font-size: 13px; padding: 5px 12px; flex: none; }
+
+/* macOS 修饰键重映射的一行：键盘 / 原来 / 改成 / 删除。
+   四个控件在一行里，允许折行 —— 窗口宽度有限，硬排一行会把 select 压到看不见。 */
+.macremap-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 3px 0; }
+.macremap-row select { max-width: 150px; min-width: 0; }
+.macremap-row button { font-size: 12px; padding: 4px 10px; }

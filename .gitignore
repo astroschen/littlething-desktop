@@ -17,6 +17,7 @@ release/
 *.msi
 .omc
 CLAUDE.md
+.claude
 
 # Tauri（Rust）构建产物
 #

@@ -24,32 +24,36 @@ const ICON: Record<BubbleState, string> = { working: '💻', thinking: '🧠', w
 // ⚠️ 必须有：Claude Code 要是被强杀了 / 机器睡着了，`working` 之后不会有
 //    任何后续事件 —— 没超时的话气泡会一直挂到下次启动。
 //    `done` / `error` 短一点：通知到了就行，别举着牌子不放。
-//    `waiting` 是「在等你确认」，人走开想一会儿很正常，所以给得长。
-const TTL: Record<BubbleState, number> = { working: 180000, thinking: 180000, waiting: 180000, done: 6000, error: 8500 };
+//
+//    `working` / `thinking` / `waiting` 故意比后端的超时（`agent.rs` 的
+//    `active_ttl_secs`：thinking 5 分钟 / working 15 分钟 / waiting 30 分钟）长一点：
+//    平时由后端说了算（它到点会广播「回 idle」），前端这个只是后端那条 1 秒线程
+//    万一没跑时的兜底 —— 前端先收掉的话，猫还在演、气泡却没了，不一致。
+const TTL: Record<BubbleState, number> = {
+  working: 16 * 60 * 1000,
+  thinking: 6 * 60 * 1000,
+  waiting: 31 * 60 * 1000,
+  done: 6000,
+  error: 8500,
+};
 
 // 最多画几个气泡（多出来的折成一行「还有 N 个」）。
-// 猫头离窗口顶就那么点地方，再多就压到耳朵上了。
-const MAX_SLOTS = 3;
+//
+// 以前是 3：气泡叠在猫头上方的窗口里，再多就压到耳朵上了。
+// 现在气泡栈在 #stage **外面**、从舞台顶边往上长，窗口按气泡的高度往上撑
+// （pet.ts 量好高度报给主进程的 `pet_headroom`），猫的画面钉在原地不动 ——
+// 所以这里不用再受「猫头到窗口顶」那点距离的限制，四个会话各占一行。
+const MAX_SLOTS = 4;
 
-const TEXT = {
-  zh: {
-    working: '干活中…', thinking: '思考中…', waiting: '等你确认…',
-    done: '干完了！', error: '出错了',
-    more: n => `还有 ${n} 个会话在跑`,
-    // 「正在干什么」—— 按工具名分（见 activityOf）。
-    code: '写代码中…', command: '运行命令中…', web: '查资料中…',
-    read: '阅读代码中…', task: '调度子任务中…', plan: '整理任务中…',
-    other: tool => `调用 ${tool}…`
-  },
-  en: {
-    working: 'Working…', thinking: 'Thinking…', waiting: 'Waiting for you…',
-    done: 'Done!', error: 'Failed',
-    more: n => `${n} more session${n > 1 ? 's' : ''} running`,
-    code: 'Writing code…', command: 'Running a command…', web: 'Looking things up…',
-    read: 'Reading code…', task: 'Delegating…', plan: 'Planning…',
-    other: tool => `Calling ${tool}…`
-  }
-};
+// 气泡上的字全部走 i18n（frontend/src/i18n.ts）—— 宿主把 `t(lang, key, vars)`
+// 传进来，这个模块自己不再存任何语言的文字。
+//
+// 用到的 key（翻译按这个名单加）：
+//   bubble_working / bubble_thinking / bubble_waiting / bubble_done / bubble_error
+//   bubble_more                      占位符 {n}
+//   act_plan / act_code / act_command / act_web / act_read / act_task
+//   act_other                        占位符 {tool}
+export type BubbleTextProvider = (key: string, vars?: Record<string, string | number>) => string;
 
 // 工具名 → 「在干什么」。
 //
@@ -71,10 +75,11 @@ export function activityOf(tool: string): string {
   for (const [kind, re] of ACTIVITY) if (re.test(lower)) return kind;
   return 'other';
 }
-function describeTool(tool: string, t: BubbleText) {
+function describeTool(tool: string, text: BubbleTextProvider) {
   const kind = activityOf(tool);
-  if (!kind) return t.working;
-  return kind === 'other' ? t.other(String(tool).slice(0, 18)) : t[kind];
+  if (!kind) return text('bubble_working');
+  // 认不出来的工具名直接亮出来（截断，别把气泡撑成一行命令）。
+  return kind === 'other' ? text('act_other', { tool: String(tool).slice(0, 18) }) : text('act_' + kind);
 }
 
 const norm = (s: any): BubbleState | null => (STATES.includes(s) ? s : null);
@@ -105,10 +110,12 @@ function rowsOf(payload: AgentStatePayload | null | undefined, now: number) {
     .sort((a, b) => (b.seq - a.seq) || (b.at - a.at));   // 最新的在前
 }
 
-export function createAgentBubbles(host: HTMLElement) {
+export function createAgentBubbles(host: HTMLElement, getText: BubbleTextProvider) {
   if (!host) return null;
+  // 没给文字来源（老宿主）就退化成「直接显示 key」—— 至少不会抛异常把气泡整栈带走。
+  const text: BubbleTextProvider = typeof getText === 'function' ? getText : key => key;
   const els = new Map();          // key → 元素（复用，别每次重建 —— 会重放进场动画）
-  let last: { payload: AgentStatePayload; lang: 'zh' | 'en' } | null = null;
+  let last: { payload: AgentStatePayload; lang: string } | null = null;
   let timer = 0;
 
   function render() {
@@ -121,7 +128,6 @@ export function createAgentBubbles(host: HTMLElement) {
       return;
     }
     const now = Date.now();
-    const t = TEXT[last.lang] || TEXT.zh;
     const rows = rowsOf(last.payload, now);
     const total = rows.length;
 
@@ -133,13 +139,13 @@ export function createAgentBubbles(host: HTMLElement) {
 
     // 要画的：key → { cls, tone, text }
     const want = new Map();
-    if (more > 0) want.set('__more__', { cls: 'agent-bubble more', tone: '', text: t.more(more) });
+    if (more > 0) want.set('__more__', { cls: 'agent-bubble more', tone: '', text: text('bubble_more', { n: more }) });
     // 最新的在最下面（离猫头最近），所以倒过来排。
     for (const r of shown.slice().reverse()) {
       const parts = [ICON[r.state]];
       // 同时跑着好几个会话时带上会话 id 的尾巴，好分清哪个是哪个。
       if (total > 1 && r.id) parts.push(r.id.slice(-4) + ' ·');
-      parts.push(r.state === 'working' ? describeTool(r.detail, t) : t[r.state]);
+      parts.push(r.state === 'working' ? describeTool(r.detail, text) : text('bubble_' + r.state));
       // 出错时挂上工具名（哪个工具炸的）；思考时那个工具已经跑完了，再挂名字反而让人误会。
       if (r.detail && r.state === 'error') parts.push('· ' + r.detail);
       want.set(r.id || '__one__', { cls: 'agent-bubble', tone: r.state, text: parts.join(' ') });
@@ -170,15 +176,19 @@ export function createAgentBubbles(host: HTMLElement) {
   }
 
   return {
-    /** 来一次广播就调一次。lang: 'zh' | 'en' */
+    /**
+     * 来一次广播就调一次。
+     *
+     * `lang` 只是留个记号（气泡自己不再存文字，语言变了宿主重画一遍就行）。
+     */
     update(payload: AgentStatePayload | Partial<AgentStatePayload> | null | undefined, lang: string) {
-      last = { payload: (payload || {}) as AgentStatePayload, lang: lang === 'en' ? 'en' : 'zh' };
+      last = { payload: (payload || {}) as AgentStatePayload, lang: String(lang || '') };
       render();
     },
-    /** 语言换了：拿上一次的 payload 重画。 */
+    /** 语言换了：拿上一次的 payload 重画（文字从宿主传进来的 getText 现取）。 */
     setLang(lang: string) {
       if (!last) return;
-      last.lang = lang === 'en' ? 'en' : 'zh';
+      last.lang = String(lang || '');
       render();
     },
     /** 全清（卸载 hook / 关掉功能时用）。 */
@@ -191,5 +201,3 @@ export function createAgentBubbles(host: HTMLElement) {
 // 给 pet.ts 用：把工具名换成「在干什么」的分类，好让猫的敲键节奏跟着变
 // （写代码敲得快、跑命令敲得慢还带一下回车）。
 // —— activityOf 本身就是导出，不再往 window 上挂。
-
-type BubbleText = (typeof TEXT)['zh'];

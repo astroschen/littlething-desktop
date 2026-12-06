@@ -10,9 +10,26 @@ pub struct Position {
     pub y: f64,
 }
 
+/// macOS 键盘修饰键重映射的一条规则。
+///
+/// 场景：Mac 上接了一块 Windows 键盘，Command / Control 的位置是反的。
+/// 规则说「把某块键盘上的某个物理修饰键当成另一个修饰键」。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemapRule {
+    /// 哪块键盘：`all` = 所有键盘；否则是 macOS 事件里报的键盘类型号（37/38/39/40…）。
+    pub device: String,
+    /// 物理上按下的键：LeftCommand / RightCommand / LeftControl / RightControl /
+    /// LeftOption / RightOption / LeftShift / RightShift / CapsLock。
+    pub from: String,
+    /// 当成哪个修饰键：Meta / Control / Alt / Shift / CapsLock / None（按了不算修饰键）。
+    pub to: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
+    /// 界面语言：`auto`（跟随系统）| zh | zh-TW | en | ja | ko | es | fr | de | ru。
     pub language: String,
     pub coat: String,
     pub skin_id: String,
@@ -49,8 +66,30 @@ pub struct Config {
     pub hotkey_open_settings: String,
     /// 全局快捷键：显示 / 隐藏小猫。空串 = 禁用。
     pub hotkey_toggle_pet: String,
+    /// 全局快捷键：暂停监听并隐藏小猫（防反作弊）。空串 = 禁用。
+    pub hotkey_toggle_pause: String,
     pub position: Option<Position>,
     pub skin_ui: String,
+    /// 键盘配列：`65` / `98` / `108`（默认 65，跟旧版一模一样）。
+    pub keyboard_layout: String,
+    /// 键盘朝向：`cat`（面向猫 —— 猫敲着顺手）/ `viewer`（面向观众）。
+    pub keyboard_facing: String,
+    /// 帧率上限：`auto`（平时 60、闲置 30、深度闲置 15）/ `60` / `30`。
+    pub fps_cap: String,
+    /// 全屏（看视频 / 玩游戏）时自动把猫藏起来。
+    pub fullscreen_yield: bool,
+    /// 穿透锁定：整个窗口穿透，按住 Alt / Option 才临时接鼠标。
+    pub click_through_lock: bool,
+    /// 前台是带反作弊的游戏时，自动暂停监听并隐藏小猫。
+    pub pause_on_anticheat: bool,
+    /// 开机自启时以管理员身份运行（Windows，免 UAC）。
+    pub autostart_admin: bool,
+    /// 多显示器绑定：`free`（自由摆放）/ `primary`（主显示器）/ 显示器序号（从 0 起）。
+    pub monitor: String,
+    /// MCP server 总开关（让 AI 主动读改小叽）。
+    pub mcp_enabled: bool,
+    /// macOS：键盘修饰键重映射规则（每块键盘一条）。
+    pub mac_remap: Vec<RemapRule>,
     // 桌具配色：键帽、键托、鼠标身。
     //
     // ⚠️ 这三个是**全局**设置，不跟着皮肤走 —— 桌子是桌子，猫是猫，
@@ -87,8 +126,19 @@ impl Default for Config {
             debug: false,
             hotkey_open_settings: crate::hotkey::DEFAULT_OPEN_SETTINGS.to_string(),
             hotkey_toggle_pet: crate::hotkey::DEFAULT_TOGGLE_PET.to_string(),
+            hotkey_toggle_pause: crate::hotkey::DEFAULT_TOGGLE_PAUSE.to_string(),
             position: None,
             skin_ui: "glass".to_string(),
+            keyboard_layout: "65".to_string(),
+            keyboard_facing: "cat".to_string(),
+            fps_cap: "auto".to_string(),
+            fullscreen_yield: false,
+            click_through_lock: false,
+            pause_on_anticheat: false,
+            autostart_admin: false,
+            monitor: "free".to_string(),
+            mcp_enabled: false,
+            mac_remap: Vec::new(),
             desk_cap: "#fbfbf3".to_string(),
             desk_tray: "#22231f".to_string(),
             desk_mouse: "#fbfbf3".to_string(),
@@ -96,18 +146,142 @@ impl Default for Config {
     }
 }
 
+/// 配置里能存的界面语言。
+///
+/// `auto` = 跟随系统（前端按 `navigator.language` 解析；后端先用自己的探测，
+/// 前端起来之后再把解析结果报回来覆盖 —— 见 `set_ui_language`）。
+pub const LANGUAGES: [&str; 10] = ["auto", "zh", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "ru"];
+
+/// 真正有文案的九种语言（`auto` 解析完会落到其中之一）。
+pub const CONCRETE_LANGUAGES: [&str; 9] = ["zh", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "ru"];
+
+/// 界面实际在用的语言 —— 前端起来之后报一次（见 `ui_report_language`）。
+///
+/// ⚠️ 只有一个「当前值」，不区分窗口：所有窗口跑的是同一份配置，
+///    解析出来的语言必然一致。
+static UI_LANGUAGE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// 前端把它解析出来的语言报给后端（`auto` 时后端才认得准）。
+pub fn set_ui_language(lang: &str) {
+    // 从常量表里取回那个 `&'static str` —— 不能把调用者借来的 `&str` 存进全局。
+    let resolved = CONCRETE_LANGUAGES
+        .iter()
+        .find(|l| **l == lang)
+        .copied()
+        .unwrap_or("en");
+    if let Ok(mut slot) = UI_LANGUAGE.lock() {
+        *slot = Some(resolved);
+    }
+}
+
+/// 把任意 locale 串（`zh-CN` / `zh_TW` / `ja` / `pt-BR`…）收成九种语言之一。
+pub fn match_locale(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase().replace('_', "-");
+    if lower.starts_with("zh") {
+        // 繁体只看后缀：台湾 / 香港 / 澳门。
+        if lower.ends_with("-tw") || lower.ends_with("-hk") || lower.ends_with("-mo") || lower.ends_with("-hant") {
+            return "zh-TW";
+        }
+        return "zh";
+    }
+    let head = lower.split('-').next().unwrap_or("");
+    match head {
+        "en" => "en",
+        "ja" => "ja",
+        "ko" => "ko",
+        "es" => "es",
+        "fr" => "fr",
+        "de" => "de",
+        "ru" => "ru",
+        _ => "en",
+    }
+}
+
+/// 后端自己探一次系统语言（前端还没报上来时用）。
+///
+/// 只在 `auto` 下走到这里。探测不到就当英文 ——
+/// 认不出的系统语言总比乱猜一种强。
+pub fn detect_system_language() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+        let mut buf = [0u16; 85];
+        // 失败（返回 0）时缓冲区保持全零，下面的 match_locale 会落到 "en"。
+        let len = unsafe { GetUserDefaultLocaleName(&mut buf) } as usize;
+        if len > 0 && len <= buf.len() {
+            let text = String::from_utf16_lossy(&buf[..len.saturating_sub(1)]);
+            return match_locale(&text);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // macOS 的 GUI 进程也会带上 LANG / LC_ALL（由登录会话按地区设置）。
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+            if let Ok(v) = std::env::var(key) {
+                let first = v.split(':').next().unwrap_or("").split('.').next().unwrap_or("");
+                if !first.is_empty() && first != "C" && first != "POSIX" {
+                    return match_locale(first);
+                }
+            }
+        }
+    }
+    "en"
+}
+
+/// 配置里的语言码 → 实际有文案的九种之一。
+pub fn resolve_language(lang: &str) -> &'static str {
+    if let Some(v) = CONCRETE_LANGUAGES.iter().find(|l| **l == lang).copied() {
+        return v;
+    }
+    if let Ok(slot) = UI_LANGUAGE.lock() {
+        if let Some(v) = *slot {
+            return v;
+        }
+    }
+    detect_system_language()
+}
+
+/// 后端自己那几条文案（窗口标题 / 托盘提示 / 右键菜单）。
+///
+/// 九种语言各一份；不认的语言一律走英文。
 pub fn tr(lang: &str, key: &str) -> &'static str {
-    let en = lang == "en";
+    let lang = resolve_language(lang);
+    // 顺序：简中、繁中、英、日、韩、西、法、德、俄。
+    let pick = |zh: &'static str,
+                tw: &'static str,
+                en: &'static str,
+                ja: &'static str,
+                ko: &'static str,
+                es: &'static str,
+                fr: &'static str,
+                de: &'static str,
+                ru: &'static str|
+     -> &'static str {
+        match lang {
+            "zh" => zh,
+            "zh-TW" => tw,
+            "ja" => ja,
+            "ko" => ko,
+            "es" => es,
+            "fr" => fr,
+            "de" => de,
+            "ru" => ru,
+            _ => en,
+        }
+    };
     match key {
-        "settingsTitle" => if en { "LittleThing · Settings" } else { "小叽 · 设置" },
-        "demoTitle" => if en { "LittleThing · Demo" } else { "小叽 · 演示" },
-        "skinEditorTitle" => if en { "LittleThing · Custom Skin" } else { "小叽 · 自定义皮肤" },
-        "trayTip" => if en { "LittleThing · Desktop Pet" } else { "小叽 · 桌宠" },
-        "togglePet" => if en { "Show / Hide LittleThing" } else { "显示 / 隐藏 小叽" },
-        "settings" => if en { "Settings…" } else { "设置…" },
-        "resetPosition" => if en { "Bring Window On Screen" } else { "窗口回到屏幕内" },
-        "checkUpdate" => if en { "Check for Updates…" } else { "检查更新…" },
-        "quit" => if en { "Quit" } else { "退出" },
+        "settingsTitle" => pick("小叽 · 设置", "小叽 · 設定", "LittleThing · Settings", "小叽 · 設定", "小叽 · 설정", "LittleThing · Ajustes", "LittleThing · Réglages", "LittleThing · Einstellungen", "LittleThing · Настройки"),
+        "demoTitle" => pick("小叽 · 演示", "小叽 · 展示", "LittleThing · Demo", "小叽 · デモ", "小叽 · 데모", "LittleThing · Demo", "LittleThing · Démo", "LittleThing · Demo", "LittleThing · Демо"),
+        "skinEditorTitle" => pick("小叽 · 自定义皮肤", "小叽 · 自訂皮膚", "LittleThing · Custom Skin", "小叽 · カスタムスキン", "小叽 · 커스텀 스킨", "LittleThing · Skin personalizado", "LittleThing · Skin personnalisé", "LittleThing · Eigenes Fell", "LittleThing · Свой окрас"),
+        "trayTip" => pick("小叽 · 桌宠", "小叽 · 桌面寵物", "LittleThing · Desktop Pet", "小叽 · デスクトップペット", "小叽 · 데스크톱 펫", "LittleThing · Mascota de escritorio", "LittleThing · Mascotte de bureau", "LittleThing · Desktop-Haustier", "LittleThing · Питомец рабочего стола"),
+        "togglePet" => pick("显示 / 隐藏 小叽", "顯示 / 隱藏 小叽", "Show / Hide LittleThing", "小叽を表示 / 非表示", "小叽 표시 / 숨기기", "Mostrar / ocultar LittleThing", "Afficher / masquer LittleThing", "LittleThing anzeigen / ausblenden", "Показать / скрыть LittleThing"),
+        "settings" => pick("设置…", "設定…", "Settings…", "設定…", "설정…", "Ajustes…", "Réglagages…", "Einstellungen…", "Настройки…"),
+        "resetPosition" => pick("窗口回到屏幕内", "視窗回到螢幕內", "Bring Window On Screen", "ウィンドウを画面内に戻す", "창을 화면 안으로", "Traer la ventana a la pantalla", "Ramener la fenêtre à l'écran", "Fenster zurück auf den Bildschirm", "Вернуть окно на экран"),
+        "checkUpdate" => pick("检查更新…", "檢查更新…", "Check for Updates…", "更新を確認…", "업데이트 확인…", "Buscar actualizaciones…", "Rechercher des mises à jour…", "Nach Updates suchen…", "Проверить обновления…"),
+        "pauseListening" => pick("暂停监听并隐藏", "暫停監聽並隱藏", "Pause listening & hide", "監視を一時停止して隠す", "감시 일시정지 및 숨기기", "Pausar escucha y ocultar", "Suspendre l'écoute et masquer", "Überwachung pausieren und ausblenden", "Приостановить слежение и скрыть"),
+        "resumeListening" => pick("恢复监听并显示", "恢復監聽並顯示", "Resume listening & show", "監視を再開して表示", "감시 재개 및 표시", "Reanudar escucha y mostrar", "Reprendre l'écoute et afficher", "Überwachung fortsetzen und anzeigen", "Возобновить слежение и показать"),
+        "relaunchAdmin" => pick("以管理员身份重启", "以系統管理員身分重新啟動", "Relaunch as Administrator", "管理者として再起動", "관리자 권한으로 다시 시작", "Reiniciar como administrador", "Relancer en administrateur", "Als Administrator neu starten", "Перезапустить от имени администратора"),
+        "quit" => pick("退出", "結束", "Quit", "終了", "종료", "Salir", "Quitter", "Beenden", "Выход"),
         _ => "",
     }
 }

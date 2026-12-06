@@ -11,10 +11,10 @@
 //    所以读不到 stdin、连不上 socket、JSON 坏了 —— 一律安静退出，
 //    连 stderr 都不写一行。
 //
-// ⚠️ 为什么只取三个字段：
+// ⚠️ 为什么只取四个字段：
 //    hook 的 stdin 里可能有 prompt、tool_input、tool_response
-//    （用户的代码和对话内容）。我们**只取状态**：事件名、会话 id、工具名。
-//    其余字段既不解析（serde 直接忽略），也不落盘，更不转发。
+//    （用户的代码和对话内容）。我们**只取状态**：事件名、会话 id、工具名、
+//    通知类型。其余字段既不解析（serde 直接忽略），也不落盘，更不转发。
 //
 // ⚠️ 为什么状态要按 session_id 分开记账：
 //    Claude Code 的每个窗口/标签是一个 session，可能同时有好几个在跑。
@@ -74,17 +74,50 @@ const IDLE_PRUNE_MS: u64 = 60 * 60 * 1000;
 /// 再多也没用，还平白让负载变大。
 const MAX_SESSION_LIST: usize = 8;
 
-/// 不知道属主进程时，一个会话多久没有任何事件就算「多半已经死了」（秒）。
+/// 外部来源（MCP）上报的气泡文字最多多少个字符。
 ///
-/// 只有拿不到属主 PID 的时候才用这条 —— 拿得到的话看进程在不在就够了。
-const STALE_UNKNOWN_SECS: u64 = 30 * 60;
+/// ⚠️ 跟 `mcp.rs` 里的校验是一个数 —— 那边先挡一道，这边再截一道
+///    （万一有别的调用方直接调 `record_external`）。
+const EXTERNAL_TEXT_MAX: usize = 72;
 
-/// 知道属主进程还活着时的兜底（秒）。
+/// 外部来源指定的 TTL 范围（毫秒）。
 ///
-/// 防的是 **PID 被别的进程复用**：那时我们会一直以为「它还活着」。
-/// 两小时足够把这种误判也清掉，又不至于把正常的长任务（比如挂着一个等确认的
-/// 权限框去吃饭）误判成死了。
-const STALE_BACKSTOP_SECS: u64 = 2 * 60 * 60;
+/// ⚠️ 下限 1 秒：0 的话 `tick` 一跑就过期，等于「报了立刻没了」。
+///    上限 30 分钟：再长就该由上报方自己撤（发一次 `idle`），
+///    不然一个忘了撤的状态会一直把猫占着。
+const EXTERNAL_TTL_MIN_MS: u64 = 1000;
+const EXTERNAL_TTL_MAX_MS: u64 = 30 * 60 * 1000;
+
+/// 外部来源的标识最多多少个字符（它会拼进会话 id `mcp:<source>`）。
+const EXTERNAL_SOURCE_MAX: usize = 32;
+
+/// 「正在忙」的状态多久没有任何事件，就当作这一轮已经被打断（秒）。
+///
+/// ⚠️ 为什么必须有超时：Claude Code 在用户按 Esc 打断一轮对话时**不发任何
+///    hook 事件**。于是「最后一条是 PostToolUse → thinking」这种记录会一直停在那儿，
+///    属主进程又还活着 —— 猫就永远停在「思考中」。
+///
+/// 各状态给不同的时长（太短会把正常的长任务误判成断了）：
+///   - thinking：模型在两次工具调用之间想问题。正常几十秒，难的问题想几分钟也有。
+///   - working：一个工具正在跑。挂十几分钟的构建 / 测试是常事。
+///   - waiting：挂着权限确认框等你。走开一会儿很正常。
+///   - error：工具报错了，模型马上会接着处理；没动静就是断了。
+const STALE_THINKING_SECS: u64 = 5 * 60;
+const STALE_WORKING_SECS: u64 = 15 * 60;
+const STALE_WAITING_SECS: u64 = 30 * 60;
+const STALE_ERROR_SECS: u64 = 10 * 60;
+
+/// 各状态的「没动静就算断了」时长（秒）。
+fn active_ttl_secs(state: AgentState) -> u64 {
+    match state {
+        AgentState::Thinking => STALE_THINKING_SECS,
+        AgentState::Working => STALE_WORKING_SECS,
+        AgentState::Waiting => STALE_WAITING_SECS,
+        AgentState::Error => STALE_ERROR_SECS,
+        // done 走 `done_since` 那条规则（8 秒）；idle 根本不会被 tick 看到。
+        AgentState::Done | AgentState::Idle => DONE_FALLBACK_SECS,
+    }
+}
 
 /// 找属主进程时要跳过的「中间层」（不含扩展名、小写）。
 const SHELL_NAMES: [&str; 15] = [
@@ -95,9 +128,20 @@ const SHELL_NAMES: [&str; 15] = [
 /// 可能是 Claude Code 本体的进程名（不含扩展名、小写）。
 ///
 /// ⚠️ 为什么只认这几个：认错属主的代价是**把活着的会话误判成死了**
-/// （猫在干活时突然什么都不演了）；认不出来的代价只是退回「30 分钟没动静才算死」
+/// （猫在干活时突然什么都不演了）；认不出来的代价只是退回「按状态算的超时」
 /// 那条兜底 —— 也就是修之前的行为。所以宁可认不出，也不要乱认。
-const OWNER_NAMES: [&str; 5] = ["claude", "node", "nodejs", "bun", "deno"];
+const OWNER_NAMES: [&str; 8] = [
+    "claude",
+    "node",
+    "nodejs",
+    "bun",
+    "deno",
+    // 别的客户端：Cursor / Antigravity 是 Electron 应用，Copilot 的 hook 由 VS Code 拉起来。
+    // 认不出属主也没关系 —— 状态照样有超时兜底（见 `active_ttl_secs`）。
+    "cursor",
+    "code",
+    "antigravity",
+];
 
 /// 我们在 settings.json 里的标记 —— 卸载时靠它认出「哪些是自己加的」。
 const HOOK_MARK: &str = "--agent-hook";
@@ -154,19 +198,55 @@ pub enum AgentState {
 
 /// hook 事件名 → 状态。
 ///
-/// 规格 `docs/agent-companion.md` 第二节的表，一个字都不能差。
+/// 规格 `docs/agent-companion.md` 第二节的表。
 /// 认不出来的事件返回 `None` —— **一律忽略**，不记账、不广播。
-pub fn state_for_event(event: &str) -> Option<AgentState> {
+///
+/// `kind` 是 `Notification` 的 `notification_type`（其它事件用不上，传空串）。
+/// 老版 Claude Code 的 Notification 不带这个字段 —— 那时传空串，
+/// `state_for_notification` 会返回 `None`，由调用方再问一句
+/// 「这个会话是不是正在一轮里」（见 `AgentHub::is_mid_turn`）。
+pub fn state_for_event(event: &str, kind: &str) -> Option<AgentState> {
     match event {
-        "SessionStart" => Some(AgentState::Working),
+        // 刚开一个会话：什么都还没干呢，别让猫白敲键盘。
+        "SessionStart" => Some(AgentState::Idle),
         "UserPromptSubmit" => Some(AgentState::Working),
         "PreToolUse" => Some(AgentState::Working),
         "PostToolUse" => Some(AgentState::Thinking),
         "PostToolUseFailure" => Some(AgentState::Error),
-        "Notification" => Some(AgentState::Waiting),
+        "Notification" => state_for_notification(kind),
         "Stop" => Some(AgentState::Done),
-        "SubagentStop" => Some(AgentState::Thinking),
+        // ⚠️ `SubagentStop` 故意**不映射**：子代理收工不代表主对话又开始想问题了。
+        //    前台的子代理一返回，主对话自己的 `PostToolUse` 紧跟着就来；
+        //    后台的子代理收工时，主对话往往已经答完（`Stop` → done）——
+        //    这时再把会话拨回 thinking，猫就会在「没人说话」的时候一直「思考中」。
+        "SubagentStop" => None,
         "SessionEnd" => Some(AgentState::Idle),
+        _ => None,
+    }
+}
+
+/// `Notification` 的 `notification_type` → 状态。
+///
+/// ⚠️ 为什么不能「Notification 一律 waiting」：
+///    Claude Code 什么通知都往 Notification hook 里送，其中
+///    `idle_prompt`（输入框闲了一阵子的提醒）和 `agent_completed`（后台子代理收工）
+///    **恰恰是在没人干活的时候发的**。一律 waiting 的话，会话会从 idle 被拨回 waiting，
+///    属主进程又还活着 —— 猫就举着「等你确认…」一直举到超时（30 分钟）。
+///    这就是「什么都没在跑，却一直显示等你确认」的原因。
+///
+/// 只有真的卡在等你的那几种才 waiting，其余一律忽略。
+/// **认不出来的类型也忽略**：漏报一个「等你」只是少举一次牌子，
+/// 误报的代价是猫在闲着的时候骗你。新增类型时往这里加一行。
+fn state_for_notification(kind: &str) -> Option<AgentState> {
+    match kind {
+        // 工具权限确认框；后台子代理的权限框。
+        "permission_prompt" | "worker_permission_prompt"
+        // MCP / 插件弹出来问你话。
+        | "elicitation_dialog" | "elicitation_url_dialog"
+        // 后台子代理要你给输入。
+        | "agent_needs_input" => Some(AgentState::Waiting),
+        // `idle_prompt` / `agent_completed` / `auth_success` / `plugin_notification` / … 落在这儿。
+        // 空串（老版 Claude Code 没这个字段）也落在这儿，由调用方兜底。
         _ => None,
     }
 }
@@ -198,6 +278,12 @@ pub struct AgentStatePayload {
     ///    A 的气泡就会永远挂在那儿。
     ///    所以每次广播都把整张表带上，前端只管照着画，不用自己记账。
     pub session_list: Vec<SessionInfo>,
+    /// 气泡里显示的那句话（外部来源上报的原文，最多 72 个字符）。
+    ///
+    /// ⚠️ 只有外部来源（MCP）会填 —— hook 会话带的是工具名（`detail`）。
+    ///    没填就不出现在 JSON 里，前端照旧只看 `detail`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// 一个会话的快照（`session_list` 里的一项）。
@@ -217,6 +303,11 @@ pub struct SessionInfo {
     pub at: u64,
     /// 记账序号 —— 越大越新（同一毫秒里也能分出先后）。
     pub seq: u64,
+    /// 这个会话来自哪个客户端（`claude-code` / `cursor` / `antigravity` / `copilot` / `mcp`…）。
+    pub source: String,
+    /// 这个会话自己带的那句话（外部来源上报的原文）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// 设置页拿到的状态。
@@ -235,6 +326,26 @@ pub struct AgentStatus {
     pub state: AgentState,
     /// 正在跑的会话数。
     pub sessions: usize,
+    /// 每个客户端的安装情况（Claude Code / Cursor / Antigravity / GitHub Copilot）。
+    pub targets: Vec<TargetStatus>,
+}
+
+/// 一个客户端的 hook 安装情况。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetStatus {
+    /// 机器可读的代号：`claude` / `cursor` / `antigravity` / `copilot`。
+    pub key: String,
+    /// 显示用的名字。
+    pub label: String,
+    /// 能不能装（配置文件所在目录在不在、文件是不是合法 JSON）。
+    pub supported: bool,
+    /// 装没装。
+    pub installed: bool,
+    /// 配置文件在哪。
+    pub settings_path: String,
+    /// 机器可读的原因码；没问题时是空串。
+    pub reason: String,
 }
 
 /// 一个会话的记账。
@@ -257,6 +368,15 @@ struct SessionRecord {
     owner_pid: Option<u32>,
     /// 上一次收到这个会话的事件（单调时钟，给「太久没动静」用）。
     last_event: Instant,
+    /// 外部来源（MCP）上报的那句话；hook 会话一直是 `None`。
+    text: Option<String>,
+    /// 外部来源指定的过期时刻；`None` = 按 hook 会话那几条规则走。
+    ///
+    /// ⚠️ 只有 `record_external` 会填它。hook 走 `record`，那边显式写 `None`，
+    ///    所以**不会**改变任何 hook 会话的寿命。
+    expires_at: Option<Instant>,
+    /// 来自哪个客户端（见 `Target::key`；外部上报是 `mcp`）。
+    source: String,
 }
 
 struct HubInner {
@@ -304,6 +424,7 @@ impl AgentHub {
         state: AgentState,
         detail: &str,
         owner_pid: Option<u32>,
+        source: &str,
     ) -> AgentStatePayload {
         let mut inner = lock(&self.inner);
         inner.seq = inner.seq.wrapping_add(1);
@@ -319,12 +440,20 @@ impl AgentHub {
                 done_since: None,
                 owner_pid: None,
                 last_event: Instant::now(),
+                text: None,
+                expires_at: None,
+                source: String::new(),
             });
         entry.state = state;
         entry.detail = detail.to_string();
         entry.at = now_ms();
         entry.seq = seq;
         entry.last_event = Instant::now();
+        entry.source = source.to_string();
+        // hook 事件不带气泡原文，也不用外部 TTL —— 显式清掉，
+        // 免得同一个 id 上一次外部上报的残留跟着这次一起广播。
+        entry.text = None;
+        entry.expires_at = None;
         // 这次没拿到 PID 就沿用上次的 —— hook 偶尔会认不出属主，
         // 不该因此把已经知道的 PID 丢掉。
         if owner_pid.is_some() {
@@ -338,10 +467,83 @@ impl AgentHub {
         snapshot_locked(&inner)
     }
 
+    /// 外部来源（MCP）上报一笔：会话 id 由调用方给，文字原样带进快照。
+    ///
+    /// ⚠️ 跟 `record` 的区别只有三处：多带一句 `text`、多一个 `expires_at`、
+    ///    以及**没有属主 PID**（外部来源不是本机的某个进程，没法查它活没活）。
+    ///    所以它只能靠 TTL 和「太久没动静」兜底 —— 上报方自己记得撤。
+    fn record_external(
+        &self,
+        session_id: &str,
+        state: AgentState,
+        text: Option<String>,
+        ttl: Option<Duration>,
+    ) -> AgentStatePayload {
+        let mut inner = lock(&self.inner);
+        inner.seq = inner.seq.wrapping_add(1);
+        let seq = inner.seq;
+        let now = Instant::now();
+        let entry = inner
+            .sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| SessionRecord {
+                state: AgentState::Idle,
+                detail: String::new(),
+                at: 0,
+                seq: 0,
+                done_since: None,
+                owner_pid: None,
+                last_event: now,
+                text: None,
+                expires_at: None,
+                source: String::new(),
+            });
+        entry.state = state;
+        // 外部来源没有「工具名」—— `detail` 留空，气泡里的话走 `text`。
+        entry.detail = String::new();
+        entry.text = text;
+        entry.source = "mcp".to_string();
+        entry.at = now_ms();
+        entry.seq = seq;
+        entry.last_event = now;
+        entry.owner_pid = None;
+        entry.done_since = if state == AgentState::Done {
+            Some(now)
+        } else {
+            None
+        };
+        entry.expires_at = ttl.map(|d| now + d);
+        snapshot_locked(&inner)
+    }
+
     /// 当前全局快照。
     fn snapshot(&self) -> AgentStatePayload {
         let inner = lock(&self.inner);
         snapshot_locked(&inner)
+    }
+
+    /// 这个会话是不是「正在一轮对话里」（working / thinking / waiting / error）。
+    ///
+    /// 只给老版 Claude Code 的 Notification 用（它不带 `notification_type`，
+    /// 分不出「权限确认框」和「输入框闲了」的提醒）：
+    /// 权限确认框一定夹在工具调用之间（那时是 working / thinking），
+    /// 而闲着的提醒是在一轮结束之后（idle / done）。
+    /// 从没见过的会话算「不在一轮里」—— 宁可少举一次牌子。
+    fn is_mid_turn(&self, session_id: &str) -> bool {
+        let inner = lock(&self.inner);
+        inner
+            .sessions
+            .get(session_id)
+            .map(|rec| {
+                matches!(
+                    rec.state,
+                    AgentState::Working
+                        | AgentState::Thinking
+                        | AgentState::Waiting
+                        | AgentState::Error
+                )
+            })
+            .unwrap_or(false)
     }
 
     /// 每秒调一次：把「其实已经结束了」的会话收成 `idle`。有变化才返回 Some。
@@ -352,7 +554,8 @@ impl AgentHub {
     ///      终端整个关掉）时 `SessionEnd` 根本来不及发 —— 这个会话就会永远停在
     ///      thinking / working，全局状态被它一直占着。用户看到的就是
     ///      「明明没在对话，猫却一直在思考中」。
-    ///   3. 太久没有任何事件 → idle（兜底：拿不到属主 PID，或者 PID 被别的进程复用了）。
+    ///   3. 太久没有任何事件 → idle（`active_ttl_secs`：按 Esc 打断时 Claude Code
+    ///      不发任何事件，只能靠超时收；也顺带防住 PID 被别的进程复用）。
     fn tick(&self) -> Option<AgentStatePayload> {
         let mut inner = lock(&self.inner);
         let mut changed = false;
@@ -360,21 +563,25 @@ impl AgentHub {
             if rec.state == AgentState::Idle {
                 continue;
             }
+            // 显式 TTL 排在最前面：上报方说了「就显示这么久」，
+            // 那就别让 `done` 的 8 秒回落去提前打断它。
+            let ttl_expired = rec
+                .expires_at
+                .map(|t| Instant::now() >= t)
+                .unwrap_or(false);
             let done_expired = rec.state == AgentState::Done
                 && rec
                     .done_since
                     .map(|t| t.elapsed() >= Duration::from_secs(DONE_FALLBACK_SECS))
                     .unwrap_or(false);
-            let stale_after = if rec.owner_pid.is_some() {
-                STALE_BACKSTOP_SECS
-            } else {
-                STALE_UNKNOWN_SECS
-            };
-            let why = if done_expired {
+            let why = if ttl_expired {
+                "ttl"
+            } else if done_expired {
                 "done"
             } else if rec.owner_pid.map(|pid| !process_alive(pid)).unwrap_or(false) {
                 "owner-gone"
-            } else if rec.last_event.elapsed() >= Duration::from_secs(stale_after) {
+            } else if rec.last_event.elapsed() >= Duration::from_secs(active_ttl_secs(rec.state))
+            {
                 "stale"
             } else {
                 continue;
@@ -387,6 +594,9 @@ impl AgentHub {
             rec.state = AgentState::Idle;
             rec.done_since = None;
             rec.detail.clear();
+            // 外部来源的那句话和 TTL 也一起作废 —— 下次上报会重新带。
+            rec.text = None;
+            rec.expires_at = None;
             changed = true;
         }
         if changed {
@@ -447,6 +657,8 @@ fn snapshot_locked(inner: &HubInner) -> AgentStatePayload {
             detail: rec.detail.clone(),
             at: rec.at,
             seq: rec.seq,
+            source: rec.source.clone(),
+            text: rec.text.clone(),
         })
         .collect();
     session_list.sort_by(|a, b| b.seq.cmp(&a.seq));
@@ -458,9 +670,10 @@ fn snapshot_locked(inner: &HubInner) -> AgentStatePayload {
             session_id: id.clone(),
             sessions,
             detail: rec.detail.clone(),
-            source: SOURCE.to_string(),
+            source: rec.source.clone(),
             at: rec.at,
             session_list,
+            text: rec.text.clone(),
         },
         None => AgentStatePayload {
             state: AgentState::Idle,
@@ -470,6 +683,7 @@ fn snapshot_locked(inner: &HubInner) -> AgentStatePayload {
             source: SOURCE.to_string(),
             at: now_ms(),
             session_list,
+            text: None,
         },
     }
 }
@@ -558,6 +772,71 @@ pub fn start(app: &AppHandle) {
     }
 }
 
+/// 外部来源（MCP）主动上报状态：不算 hook，会话 id 固定为 `mcp:<source>`。
+///
+/// 跟 hook 的区别：
+///   - 不走 socket、不用令牌（调用方就在本进程里）；
+///   - 没有属主 PID 可查，所以只能靠 TTL / 「太久没动静」回收 ——
+///     上报方自己记得撤（再报一次 `idle`）；
+///   - 可以带一句气泡原文（`text`），按字符截到 72 个。
+///
+/// ⚠️ 立刻广播一次 `agent:state`：上报的人要马上看到猫变样，
+///    不能等 `tick` 那一秒一次的例行扫描。
+pub fn record_external(
+    app: &tauri::AppHandle,
+    state: AgentState,
+    text: Option<String>,
+    source: Option<String>,
+    ttl_ms: Option<u64>,
+) {
+    let Some(hub) = app.try_state::<Arc<AgentHub>>() else {
+        return;
+    };
+    let hub = hub.inner().clone();
+    let source = sanitize_source(source);
+    let session_id = format!("mcp:{}", source);
+    let text = text.map(|t| clean_external_text(&t));
+    let ttl =
+        ttl_ms.map(|ms| Duration::from_millis(ms.clamp(EXTERNAL_TTL_MIN_MS, EXTERNAL_TTL_MAX_MS)));
+    log(&format!(
+        "agent: external {} -> {:?} ttl={:?}",
+        short_id(&session_id),
+        state,
+        ttl
+    ));
+    let payload = hub.record_external(&session_id, state, text, ttl);
+    let _ = app.emit("agent:state", payload);
+}
+
+/// 外部来源的标识：只留字母数字、下划线、连字符、点，最多 32 个字符。
+///
+/// ⚠️ 它要拼进会话 id（`mcp:<source>`），所以不能带冒号、空格之类的怪字符；
+///    清理完是空的就退回 `mcp`。
+fn sanitize_source(source: Option<String>) -> String {
+    let raw = source.unwrap_or_default();
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+        .take(EXTERNAL_SOURCE_MAX)
+        .collect();
+    if cleaned.is_empty() {
+        "mcp".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 气泡原文：去掉控制字符（换行会把气泡撑坏），按**字符**截到 72 个。
+///
+/// ⚠️ 按字符截，不按字节 —— 按字节会把一个多字节汉字劈成两半，
+///    劈坏的那个字节序列会让前端显示成乱码。
+fn clean_external_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(EXTERNAL_TEXT_MAX)
+        .collect()
+}
+
 /// 处理一个 hook 连接：读一行 JSON、验令牌、记账、广播。
 fn handle_hook_event(hub: Arc<AgentHub>, app: AppHandle, stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
@@ -576,25 +855,56 @@ fn handle_hook_event(hub: Arc<AgentHub>, app: AppHandle, stream: TcpStream) {
         return;
     }
     let event = value.get("event").and_then(|v| v.as_str()).unwrap_or("");
-    // 认不出来的事件一律忽略（规格第二节的表）。
-    let Some(state) = state_for_event(event) else {
+    let session_id = value.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+    // Notification 的类型（老版 Claude Code 不送 → 空串）。
+    let kind = value
+        .get("notification_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    // 认不出来的事件一律忽略（规格第二节的表）—— 不记账、不广播。
+    // 留一行日志：查「猫为什么是这个状态」时，得能看出「这个事件我们收到了、故意没理」。
+    let state = if event == "Notification" && kind.is_empty() {
+        // 老版 Claude Code 的 Notification 不带类型：只能靠「这个会话是不是正在一轮里」
+        // 分辨「权限确认框」和「输入框闲了」的提醒（见 `AgentHub::is_mid_turn`）。
+        hub.is_mid_turn(session_id).then_some(AgentState::Waiting)
+    } else {
+        state_for_event(event, kind)
+    };
+    let Some(state) = state else {
+        log(&format!(
+            "agent: {}{} [{}] ignored",
+            event,
+            if kind.is_empty() {
+                String::new()
+            } else {
+                format!("({})", kind)
+            },
+            short_id(session_id)
+        ));
         return;
     };
-    let session_id = value.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let detail = value.get("detail").and_then(|v| v.as_str()).unwrap_or("");
     let pid = value
         .get("pid")
         .and_then(|v| v.as_u64())
         .filter(|v| *v > 0 && *v <= u32::MAX as u64)
         .map(|v| v as u32);
+    // 来自哪个客户端（hook 进程用 `--source` 报上来）。旧版 hook 不带这个字段 → Claude Code。
+    let source: String = value
+        .get("source")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(32).collect())
+        .unwrap_or_else(|| SOURCE.to_string());
     log(&format!(
-        "agent: {} [{}] -> {:?} pid={}",
+        "agent: {} [{}] -> {:?} pid={} src={}",
         event,
         short_id(session_id),
         state,
-        pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
+        pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
+        source
     ));
-    let payload = hub.record(session_id, state, detail, pid);
+    let payload = hub.record(session_id, state, detail, pid, &source);
     let _ = app.emit("agent:state", payload);
 }
 
@@ -773,7 +1083,7 @@ fn read_stdin_with_timeout() -> Option<String> {
 
 /// hook 送过来的 stdin。
 ///
-/// ⚠️ **只声明这三个字段**：
+/// ⚠️ **只声明这四个字段**：
 ///    serde 的 derive 会把没声明的字段直接丢掉 —— prompt、tool_input、
 ///    tool_response 这些内容既不会被读进内存，也不会落盘。
 #[derive(Deserialize)]
@@ -784,26 +1094,156 @@ struct HookPayload {
     session_id: Option<String>,
     #[serde(rename = "tool_name")]
     tool_name: Option<String>,
+    /// `Notification` 的类型（`permission_prompt` / `idle_prompt` / …）。
+    ///
+    /// Claude Code 自己生成的枚举，不是对话内容 —— app 那边靠它分辨
+    /// 「真的在等你确认」和「只是提醒你输入框闲了」（见 `state_for_notification`）。
+    #[serde(rename = "notification_type")]
+    notification_type: Option<String>,
+}
+
+/// 只读 stdin 的**第一行**（别的客户端的负载是一行 JSON，而且它们不一定关 stdin）。
+///
+/// Claude Code 会关 stdin，所以那边读到底没问题；Cursor / Antigravity / Copilot
+/// 不一定 —— 读到底会把 hook 拖到超时被客户端杀掉。所以非 Claude 的来源只读一行。
+fn read_stdin_line_with_timeout() -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let text = match std::io::stdin().lock().read_line(&mut line) {
+            Ok(n) if n > 0 => Some(line),
+            _ => None,
+        };
+        let _ = tx.send(text);
+    });
+    rx.recv_timeout(Duration::from_secs(IO_TIMEOUT_SECS))
+        .ok()
+        .flatten()
+}
+
+/// hook 进程的来源：`--agent-hook` 后面跟着的 `--source X`。
+///
+/// 认不出来的值一律当 Claude Code —— 装歪了最多是状态不准，
+/// 不该让 hook 进程死掉（那样客户端会把错误糊在用户脸上）。
+fn hook_source_arg() -> &'static str {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(idx) = args.iter().position(|arg| arg == "--source") else {
+        return "claude";
+    };
+    match args.get(idx + 1).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("cursor") => "cursor",
+        Some("antigravity") => "antigravity",
+        Some("copilot") => "copilot",
+        _ => "claude",
+    }
+}
+
+/// 别的客户端的事件名 → 我们内部那套（照 Claude Code 的叫法）。
+///
+/// 认不出来返回 `None`（安静退出）：我们只注册自己认识的事件，
+/// 没注册的事件客户端不会调，调了也只是版本对不上。
+fn map_event(source: &str, raw: &str) -> Option<&'static str> {
+    let lower = raw.to_ascii_lowercase();
+    Some(match (source, lower.as_str()) {
+        ("cursor", "beforesubmitprompt") => "UserPromptSubmit",
+        ("cursor", "posttooluse") => "PostToolUse",
+        ("cursor", "posttoolusefailure") => "PostToolUseFailure",
+        ("cursor", "stop") => "Stop",
+        ("antigravity", "sessionstart") => "SessionStart",
+        ("antigravity", "preinvocation") => "UserPromptSubmit",
+        ("antigravity", "posttooluse") => "PostToolUse",
+        ("antigravity", "stop") => "Stop",
+        ("copilot", "userpromptsubmit") => "UserPromptSubmit",
+        ("copilot", "posttooluse") => "PostToolUse",
+        ("copilot", "erroroccurred") => "PostToolUseFailure",
+        ("copilot", "stop") => "Stop",
+        _ => return None,
+    })
+}
+
+/// 别的客户端（Cursor / Antigravity / Copilot）送过来的 stdin。
+///
+/// 字段名各家不一样，所以每个字段都挂几个别名；**同样只声明这几个字段**，
+/// 对话内容、工具入参、工具输出连解析都不解析。
+#[derive(Deserialize)]
+struct ForeignPayload {
+    #[serde(
+        rename = "hook_event_name",
+        alias = "hookEventName",
+        alias = "event",
+        alias = "eventName"
+    )]
+    hook_event_name: Option<String>,
+    #[serde(
+        rename = "session_id",
+        alias = "sessionId",
+        alias = "conversation_id",
+        alias = "conversationId",
+        alias = "threadId"
+    )]
+    session_id: Option<String>,
+    #[serde(rename = "tool_name", alias = "toolName")]
+    tool_name: Option<String>,
 }
 
 /// hook 进程的主流程。
 ///
 /// ⚠️ **任何一步失败都直接返回**（外层 `exit(0)`）：
 ///    读不到 stdin、文件没了、连不上 socket、JSON 坏了 —— 一律安静退出。
-///    往 stderr 吐一个字都会让 Claude Code 把错误显示给用户。
+///    往 stderr 吐一个字都会让客户端把错误显示给用户。
 pub fn run_hook_mode() {
-    let Some(text) = read_stdin_with_timeout() else {
-        return;
+    let source = hook_source_arg();
+    // (事件名, 会话 id, 工具名, Notification 类型, 要回给客户端的一行)
+    let (event, session_id, detail, notification_type, reply) = if source == "claude" {
+        let Some(text) = read_stdin_with_timeout() else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<HookPayload>(&text) else {
+            return;
+        };
+        let event = payload.hook_event_name.unwrap_or_default();
+        if event.is_empty() {
+            return;
+        }
+        (
+            event,
+            payload.session_id.unwrap_or_default(),
+            payload.tool_name.unwrap_or_default(),
+            payload.notification_type.unwrap_or_default(),
+            // Claude Code 不需要我们回话 —— 保持一个字都不输出。
+            None,
+        )
+    } else {
+        let Some(line) = read_stdin_line_with_timeout() else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<ForeignPayload>(&line) else {
+            return;
+        };
+        let raw = payload.hook_event_name.unwrap_or_default();
+        let Some(event) = map_event(source, &raw) else {
+            return;
+        };
+        // 会话 id 加来源前缀：不同客户端的 id 撞了也不会串成一个会话。
+        let session_id = format!("{}:{}", source, payload.session_id.unwrap_or_default());
+        // Cursor 的 beforeSubmitPrompt 把「没有输出」当成拦住提交，所以给它一句放行。
+        let reply = if source == "cursor" && event == "UserPromptSubmit" {
+            "{\"continue\":true}"
+        } else {
+            "{}"
+        };
+        (
+            event.to_string(),
+            session_id,
+            payload.tool_name.unwrap_or_default(),
+            String::new(),
+            Some(reply),
+        )
     };
-    let Ok(payload) = serde_json::from_str::<HookPayload>(&text) else {
-        return;
-    };
-    let event = payload.hook_event_name.unwrap_or_default();
-    if event.is_empty() {
-        return;
+    // 先回话再找 app —— app 没在跑也该给客户端一个正常的答复。
+    if let Some(reply) = reply {
+        let _ = writeln!(std::io::stdout(), "{}", reply);
     }
-    let session_id = payload.session_id.unwrap_or_default();
-    let detail = payload.tool_name.unwrap_or_default();
 
     let Some(ipc) = read_ipc_file() else {
         // app 没在跑（或文件被删了）—— 安静退出。
@@ -824,9 +1264,13 @@ pub fn run_hook_mode() {
         "event": event,
         "session_id": session_id,
         "detail": detail,
-        // 属主进程（Claude Code 本体）的 PID —— app 那边靠它判断
+        // Notification 的类型（老版 Claude Code 没有这个字段 → 空串）。
+        "notification_type": notification_type,
+        // 属主进程（客户端本体）的 PID —— app 那边靠它判断
         // 「这个会话是不是其实已经死了」（见 AgentHub::tick）。
         "pid": owner_pid(),
+        // 来自哪个客户端。
+        "source": source,
     })
     .to_string();
     if stream.write_all(line.as_bytes()).is_err() {
@@ -1189,11 +1633,26 @@ fn group_our_command(group: &Value) -> Option<String> {
 /// ⚠️ 路径要加引号 —— Windows 上 `C:\Program Files\...` 有空格，
 ///    不加引号 Claude Code 会把它拆成两段。
 fn hook_command() -> String {
-    let exe = std::env::current_exe()
+    format!("\"{}\" {}", exe_path(), HOOK_MARK)
+}
+
+/// 小叽自己的可执行文件路径（拿不到就是空串）。
+fn exe_path() -> String {
+    std::env::current_exe()
         .ok()
         .and_then(|p| p.to_str().map(|s| s.to_string()))
-        .unwrap_or_default();
-    format!("\"{}\" {}", exe, HOOK_MARK)
+        .unwrap_or_default()
+}
+
+/// 某个客户端的 hook 命令行。
+///
+/// Claude Code 不带 `--source`；别的客户端带上，hook 进程靠它认自己是谁
+/// （事件名和字段名各家不一样，见 `map_event`）。
+fn hook_command_for(target: Target) -> String {
+    match target.source_arg() {
+        Some(src) => format!("\"{}\" {} --source {}", exe_path(), HOOK_MARK, src),
+        None => hook_command(),
+    }
 }
 
 /// 写回 settings.json（UTF-8，2 空格缩进）。
@@ -1372,6 +1831,474 @@ pub fn uninstall_hook() -> Result<(), String> {
     write_settings(&path, &root)
 }
 
+// ==================== 别的客户端 ====================
+//
+// Cursor / Antigravity / GitHub Copilot 各有各的配置文件和事件名（见 `event_specs`）。
+// 格式是照 KuroCat 的实现搬的 —— 三家的官方文档我们没有逐一核对，
+// 所以装的时候只**追加**、卸载只删带 `HOOK_MARK` 的条目、坏 JSON 一律不覆盖：
+// 就算格式有出入，最坏也只是「猫没反应」，不会把用户的配置弄坏。
+
+/// hook 能装到哪些客户端里。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Claude,
+    Cursor,
+    Antigravity,
+    Copilot,
+}
+
+/// 全部客户端（设置页按这个顺序列）。
+pub const TARGETS: [Target; 4] = [
+    Target::Claude,
+    Target::Cursor,
+    Target::Antigravity,
+    Target::Copilot,
+];
+
+/// Antigravity 的配置里，我们自己那一块的键名（只碰这一块，别人的不碰）。
+const COMPANION_KEY: &str = "littlething-companion";
+
+impl Target {
+    /// 机器可读的代号（设置页的开关按它传回来）。
+    pub fn key(self) -> &'static str {
+        match self {
+            Target::Claude => "claude",
+            Target::Cursor => "cursor",
+            Target::Antigravity => "antigravity",
+            Target::Copilot => "copilot",
+        }
+    }
+
+    /// 显示用的名字。
+    pub fn label(self) -> &'static str {
+        match self {
+            Target::Claude => "Claude Code",
+            Target::Cursor => "Cursor",
+            Target::Antigravity => "Antigravity",
+            Target::Copilot => "GitHub Copilot",
+        }
+    }
+
+    /// 命令行 `--source` 的值（Claude Code 不带）。
+    fn source_arg(self) -> Option<&'static str> {
+        match self {
+            Target::Claude => None,
+            Target::Cursor => Some("Cursor"),
+            Target::Antigravity => Some("Antigravity"),
+            Target::Copilot => Some("Copilot"),
+        }
+    }
+
+    /// 配置文件在哪。
+    fn path(self) -> Option<PathBuf> {
+        let home = home_dir()?;
+        Some(match self {
+            Target::Claude => home.join(".claude").join("settings.json"),
+            Target::Cursor => home.join(".cursor").join("hooks.json"),
+            Target::Antigravity => home.join(".gemini").join("config").join("hooks.json"),
+            // Copilot 那个文件是我们专属的（文件名带 littlething），整份归我们管。
+            Target::Copilot => home.join(".copilot").join("hooks").join("littlething.json"),
+        })
+    }
+
+    /// 客户端装没装过（看它的配置目录在不在）。
+    fn dir(self) -> Option<PathBuf> {
+        let home = home_dir()?;
+        Some(match self {
+            Target::Claude => home.join(".claude"),
+            Target::Cursor => home.join(".cursor"),
+            Target::Antigravity => home.join(".gemini"),
+            Target::Copilot => home.join(".copilot"),
+        })
+    }
+
+    pub fn from_key(key: &str) -> Option<Target> {
+        TARGETS.iter().copied().find(|t| t.key() == key)
+    }
+
+    fn invalid_reason(self) -> String {
+        format!("{}SettingsInvalid", self.key())
+    }
+
+    fn missing_reason(self) -> String {
+        format!("{}SettingsMissing", self.key())
+    }
+
+    fn info(self) -> HookInfo {
+        match self {
+            Target::Claude => hook_info(),
+            other => foreign_info(other),
+        }
+    }
+
+    fn install(self) -> Result<(), String> {
+        match self {
+            Target::Claude => install_hook(),
+            other => install_foreign(other),
+        }
+    }
+
+    fn uninstall(self) -> Result<(), String> {
+        match self {
+            Target::Claude => uninstall_hook(),
+            other => uninstall_foreign(other),
+        }
+    }
+}
+
+/// 一个 handler 条目：`{type:"command", command, timeout}`。
+///
+/// Copilot 读的是 `powershell` / `bash` 字段（`command` 只是给人看的），
+/// 两个都写上 —— 客户端用哪个都行。
+fn handler_value(target: Target) -> Value {
+    let cmd = hook_command_for(target);
+    let mut handler = json!({ "type": "command", "command": cmd, "timeout": 5 });
+    if target == Target::Copilot {
+        let quoted = format!("'{}'", exe_path().replace('\'', "''"));
+        handler["powershell"] = json!(format!("& {} --agent-hook --source Copilot", quoted));
+        handler["bash"] = json!(cmd);
+    }
+    handler
+}
+
+/// 某个客户端要注册的事件：`(事件名, matcher, 要不要包一层 {matcher, hooks:[…]})`。
+///
+/// ⚠️ **故意不注册 PreToolUse**：Copilot 的 PreToolUse 是 fail-closed（hook 非零退出
+///    会把工具调用拦下来），别的客户端也没必要在每次工具调用前多起一个进程。
+///    「开始干活」靠用户提交提示词那个事件就够了。
+fn event_specs(target: Target) -> &'static [(&'static str, Option<&'static str>, bool)] {
+    match target {
+        Target::Cursor => &[
+            ("beforeSubmitPrompt", None, false),
+            ("postToolUse", Some(".*"), false),
+            ("postToolUseFailure", Some(".*"), false),
+            ("stop", None, false),
+        ],
+        Target::Antigravity => &[
+            ("SessionStart", None, false),
+            ("PreInvocation", None, false),
+            ("PostToolUse", Some("*"), true),
+            ("Stop", None, false),
+        ],
+        Target::Copilot => &[
+            ("UserPromptSubmit", None, false),
+            ("PostToolUse", None, false),
+            ("ErrorOccurred", None, false),
+            ("Stop", None, false),
+        ],
+        Target::Claude => &[],
+    }
+}
+
+/// 一个事件里要追加的那一条。
+fn entry_for(target: Target, matcher: Option<&str>, grouped: bool) -> Value {
+    let mut item = if grouped {
+        json!({ "hooks": [handler_value(target)] })
+    } else if target == Target::Cursor {
+        // Cursor 的条目是平铺的：`{command, matcher?}`。
+        json!({ "command": hook_command_for(target) })
+    } else {
+        handler_value(target)
+    };
+    if let Some(m) = matcher {
+        item["matcher"] = json!(m);
+    }
+    item
+}
+
+/// 条目里的命令行（`command` / `bash` / `powershell` 任一个）。
+fn entry_command(entry: &Value) -> Option<&str> {
+    ["command", "bash", "powershell"]
+        .iter()
+        .find_map(|key| entry.get(key).and_then(|v| v.as_str()))
+}
+
+/// 这条是不是我们加的。
+fn entry_is_ours(entry: &Value) -> bool {
+    entry_command(entry)
+        .map(|cmd| cmd.contains(HOOK_MARK))
+        .unwrap_or(false)
+}
+
+/// 这一列里有没有我们的条目（含嵌套在 `hooks` 数组里的）。
+fn list_has_ours(list: &[Value]) -> bool {
+    list.iter().any(|item| {
+        entry_is_ours(item)
+            || item
+                .get("hooks")
+                .and_then(|h| h.as_array())
+                .map(|nested| nested.iter().any(entry_is_ours))
+                .unwrap_or(false)
+    })
+}
+
+/// 把一列里我们加的条目删掉（兼容平铺的 `{command}` 和带 `hooks` 数组的组）。
+///
+/// `keep_command`：`Some(cmd)` 时保留命令**正好等于** cmd 的那条（已经装好了），
+/// 别的（exe 换了位置的旧条目）删掉；`None` 全删。返回删没删。
+fn strip_our_items(list: &mut Vec<Value>, keep_command: Option<&str>) -> bool {
+    let keep = |entry: &Value| -> bool {
+        if !entry_is_ours(entry) {
+            return true;
+        }
+        match keep_command {
+            Some(cmd) => entry_command(entry) == Some(cmd),
+            None => false,
+        }
+    };
+    let mut changed = false;
+    for index in (0..list.len()).rev() {
+        enum Act {
+            Keep,
+            Remove,
+        }
+        let act = {
+            let item = &mut list[index];
+            if let Some(nested) = item.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+                let before = nested.len();
+                nested.retain(|entry| keep(entry));
+                if nested.len() != before {
+                    changed = true;
+                }
+                if nested.is_empty() {
+                    Act::Remove
+                } else {
+                    Act::Keep
+                }
+            } else if keep(item) {
+                Act::Keep
+            } else {
+                changed = true;
+                Act::Remove
+            }
+        };
+        if let Act::Remove = act {
+            list.remove(index);
+        }
+    }
+    changed
+}
+
+/// 往一个「事件 → 数组」的对象里，每个事件装一条。
+fn install_into(
+    block: &mut serde_json::Map<String, Value>,
+    target: Target,
+    invalid: &str,
+) -> Result<(), String> {
+    let command = hook_command_for(target);
+    for (event, matcher, grouped) in event_specs(target) {
+        let entry = block.entry(event.to_string()).or_insert_with(|| json!([]));
+        if !entry.is_array() {
+            return Err(invalid.to_string());
+        }
+        let Some(list) = entry.as_array_mut() else {
+            return Err(invalid.to_string());
+        };
+        // exe 换了位置的旧条目先清掉，只留命令完全一样的那条。
+        strip_our_items(list, Some(&command));
+        if list_has_ours(list) {
+            continue;
+        }
+        list.push(entry_for(target, *matcher, *grouped));
+    }
+    Ok(())
+}
+
+/// 第一次动别人的文件之前先备份一份（只备一次，不覆盖已有的备份）。
+fn backup_once(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        let backup = backup_path(path);
+        if !backup.exists() {
+            fs::copy(path, &backup).map_err(|_| "hookInstallFailed".to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// 给 Cursor / Antigravity / Copilot 装 hook。
+fn install_foreign(target: Target) -> Result<(), String> {
+    let path = target.path().ok_or_else(|| "homeUnknown".to_string())?;
+    let invalid = target.invalid_reason();
+    let mut root: Value = match fs::read_to_string(&path) {
+        Ok(text) => {
+            // ⚠️ 不是合法 JSON 就直接报错 —— 绝不覆盖用户的文件。
+            let value: Value = serde_json::from_str(&text).map_err(|_| invalid.clone())?;
+            if !value.is_object() {
+                return Err(invalid);
+            }
+            value
+        }
+        Err(_) => json!({}),
+    };
+
+    if target == Target::Copilot {
+        // 这个文件是我们专属的，整份重写（没有别人的东西可丢）。
+        let mut hooks = serde_json::Map::new();
+        for (event, matcher, grouped) in event_specs(target) {
+            hooks.insert(
+                event.to_string(),
+                json!([entry_for(target, *matcher, *grouped)]),
+            );
+        }
+        root = json!({ "version": 1, "hooks": Value::Object(hooks) });
+    } else {
+        backup_once(&path)?;
+        let Some(obj) = root.as_object_mut() else {
+            return Err(invalid);
+        };
+        match target {
+            Target::Cursor => {
+                obj.entry("version".to_string()).or_insert(json!(1));
+                let hooks = obj.entry("hooks".to_string()).or_insert_with(|| json!({}));
+                if !hooks.is_object() {
+                    return Err(invalid);
+                }
+                if let Some(events) = hooks.as_object_mut() {
+                    install_into(events, target, &invalid)?;
+                }
+            }
+            Target::Antigravity => {
+                let block = obj
+                    .entry(COMPANION_KEY.to_string())
+                    .or_insert_with(|| json!({}));
+                if !block.is_object() {
+                    return Err(invalid);
+                }
+                if let Some(events) = block.as_object_mut() {
+                    install_into(events, target, &invalid)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    write_settings(&path, &root)
+}
+
+/// 从 Cursor / Antigravity / Copilot 卸 hook（别人的条目不动）。
+fn uninstall_foreign(target: Target) -> Result<(), String> {
+    let path = target.path().ok_or_else(|| "homeUnknown".to_string())?;
+    // 文件本来就不在 —— 没什么可卸的，当成功（幂等）。
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    if target == Target::Copilot {
+        // 专属文件，直接删掉。
+        let _ = fs::remove_file(&path);
+        return Ok(());
+    }
+    let invalid = target.invalid_reason();
+    let mut root: Value = serde_json::from_str(&text).map_err(|_| invalid.clone())?;
+    let Some(obj) = root.as_object_mut() else {
+        return Err(invalid);
+    };
+    match target {
+        Target::Cursor => {
+            if let Some(events) = obj.get_mut("hooks").and_then(|h| h.as_object_mut()) {
+                let names: Vec<String> = events.keys().cloned().collect();
+                let mut changed = false;
+                for name in names {
+                    let mut emptied = false;
+                    if let Some(list) = events.get_mut(&name).and_then(|g| g.as_array_mut()) {
+                        changed |= strip_our_items(list, None);
+                        emptied = list.is_empty();
+                    }
+                    if emptied {
+                        events.remove(&name);
+                    }
+                }
+                if changed && events.is_empty() {
+                    obj.remove("hooks");
+                }
+            }
+        }
+        Target::Antigravity => {
+            // 只碰我们自己那一块。
+            if let Some(block) = obj.get_mut(COMPANION_KEY).and_then(|b| b.as_object_mut()) {
+                let names: Vec<String> = block.keys().cloned().collect();
+                for name in names {
+                    let mut emptied = false;
+                    if let Some(list) = block.get_mut(&name).and_then(|g| g.as_array_mut()) {
+                        strip_our_items(list, None);
+                        emptied = list.is_empty();
+                    }
+                    if emptied {
+                        block.remove(&name);
+                    }
+                }
+                if block.is_empty() {
+                    obj.remove(COMPANION_KEY);
+                }
+            }
+        }
+        _ => {}
+    }
+    write_settings(&path, &root)
+}
+
+/// 值里任何地方有没有我们的命令行。
+fn value_has_mark(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains(HOOK_MARK),
+        Value::Array(list) => list.iter().any(value_has_mark),
+        Value::Object(map) => map.values().any(value_has_mark),
+        _ => false,
+    }
+}
+
+/// 别的客户端的安装情况。
+fn foreign_info(target: Target) -> HookInfo {
+    let Some(path) = target.path() else {
+        return HookInfo {
+            supported: false,
+            installed: false,
+            settings_path: String::new(),
+            reason: "homeUnknown".to_string(),
+        };
+    };
+    let shown = display_path(&path);
+    let Ok(text) = fs::read_to_string(&path) else {
+        // 文件不在：客户端的目录在的话还是能装（很多人压根没建过 hooks.json）。
+        let supported = target.dir().map(|dir| dir.is_dir()).unwrap_or(false);
+        return HookInfo {
+            supported,
+            installed: false,
+            settings_path: shown,
+            reason: target.missing_reason(),
+        };
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&text) else {
+        return HookInfo {
+            supported: false,
+            installed: false,
+            settings_path: shown,
+            reason: target.invalid_reason(),
+        };
+    };
+    HookInfo {
+        supported: true,
+        installed: value_has_mark(&root),
+        settings_path: shown,
+        reason: String::new(),
+    }
+}
+
+/// 某个客户端的配置文件该长什么样（给「复制提示词」用）。
+fn template_for(target: Target) -> String {
+    let mut hooks = serde_json::Map::new();
+    for (event, matcher, grouped) in event_specs(target) {
+        hooks.insert(
+            event.to_string(),
+            json!([entry_for(target, *matcher, *grouped)]),
+        );
+    }
+    let value = match target {
+        // Antigravity 是并进已有文件里的一块，不是整个文件。
+        Target::Antigravity => json!({ COMPANION_KEY: Value::Object(hooks) }),
+        _ => json!({ "version": 1, "hooks": Value::Object(hooks) }),
+    };
+    serde_json::to_string_pretty(&value).unwrap_or_default()
+}
+
 // ==================== Tauri 命令 ====================
 
 /// 把「hook 情况」和「当前状态」拼成设置页要的那个结构。
@@ -1388,6 +2315,7 @@ fn status_of(app: &AppHandle) -> AgentStatus {
             source: SOURCE.to_string(),
             at: now_ms(),
             session_list: Vec::new(),
+            text: None,
         });
     AgentStatus {
         supported: info.supported,
@@ -1396,6 +2324,20 @@ fn status_of(app: &AppHandle) -> AgentStatus {
         reason: info.reason,
         state: snapshot.state,
         sessions: snapshot.sessions,
+        targets: TARGETS
+            .iter()
+            .map(|target| {
+                let i = target.info();
+                TargetStatus {
+                    key: target.key().to_string(),
+                    label: target.label().to_string(),
+                    supported: i.supported,
+                    installed: i.installed,
+                    settings_path: i.settings_path,
+                    reason: i.reason,
+                }
+            })
+            .collect(),
     }
 }
 
@@ -1407,17 +2349,95 @@ pub fn agent_status(app: AppHandle) -> AgentStatus {
 
 /// 装 hook（带备份）。
 ///
-/// 出错时返回**机器可读的原因码**（`claudeSettingsMissing` /
-/// `claudeSettingsInvalid` / `hookInstallFailed`），前端负责翻成人话。
+/// `target`：`claude` / `cursor` / `antigravity` / `copilot`；不传 = 全装。
+///
+/// 出错时返回**机器可读的原因码**（`<客户端>SettingsMissing` /
+/// `<客户端>SettingsInvalid` / `hookInstallFailed` / `unknownTarget`），
+/// 前端负责翻成人话。
 #[tauri::command]
-pub fn agent_install_hook(app: AppHandle) -> Result<AgentStatus, String> {
-    install_hook()?;
+pub fn agent_install_hook(app: AppHandle, target: Option<String>) -> Result<AgentStatus, String> {
+    match target.as_deref() {
+        Some(key) => Target::from_key(key)
+            .ok_or_else(|| "unknownTarget".to_string())?
+            .install()?,
+        None => {
+            // Claude Code 那一路照旧（没目录也建）；
+            // 别的客户端只在它自己的目录已经存在时才装 ——
+            // 用户没装 Cursor，就不该给他凭空造一个 ~/.cursor。
+            let mut first_err: Option<String> = None;
+            for t in TARGETS {
+                if t != Target::Claude && !t.info().supported {
+                    continue;
+                }
+                if let Err(e) = t.install() {
+                    first_err.get_or_insert(e);
+                }
+            }
+            if let Some(e) = first_err {
+                return Err(e);
+            }
+        }
+    }
     Ok(status_of(&app))
 }
 
 /// 卸 hook（只删我们自己加的那些）。
+///
+/// `target` 同上；不传 = 全卸（没装的当成功，幂等）。
 #[tauri::command]
-pub fn agent_uninstall_hook(app: AppHandle) -> Result<AgentStatus, String> {
-    uninstall_hook()?;
+pub fn agent_uninstall_hook(app: AppHandle, target: Option<String>) -> Result<AgentStatus, String> {
+    match target.as_deref() {
+        Some(key) => Target::from_key(key)
+            .ok_or_else(|| "unknownTarget".to_string())?
+            .uninstall()?,
+        None => {
+            let mut first_err: Option<String> = None;
+            for t in TARGETS {
+                if let Err(e) = t.uninstall() {
+                    first_err.get_or_insert(e);
+                }
+            }
+            if let Some(e) = first_err {
+                return Err(e);
+            }
+        }
+    }
     Ok(status_of(&app))
+}
+
+/// 「复制提示词」用的一段话：把三家客户端该怎么配写清楚，交给 AI 去装。
+///
+/// 给的是**当前这台机器**上的真实命令（exe 路径），AI 照抄就行。
+#[tauri::command]
+pub fn agent_prompt_for_ai(lang: String) -> String {
+    let en = lang == "en";
+    let mut out = String::new();
+    if en {
+        out.push_str(
+            "Please add the LittleThing (小叽) desktop-pet status hooks to the AI coding clients below.\n\n\
+             Rules: read each config file (create it if missing), **merge** the entries below into it, \
+             do not touch any existing entries, and keep the command strings exactly as they are.\n\n",
+        );
+    } else {
+        out.push_str(
+            "请在下面几个 AI 编程客户端里配置小叽（LittleThing 桌面宠）的状态 hook。\n\n\
+             做法：读取每个配置文件（不存在就创建），把下面的条目**合并**进去；\
+             不要动文件里已有的其它条目；命令字符串保持原样，一个字都别改。\n\n",
+        );
+    }
+    for target in [Target::Cursor, Target::Antigravity, Target::Copilot] {
+        let path = display_path(&target.path().unwrap_or_default());
+        out.push_str(&format!(
+            "### {} — {}\n```json\n{}\n```\n\n",
+            target.label(),
+            path,
+            template_for(target)
+        ));
+    }
+    if en {
+        out.push_str("Tell me the result when you are done.\n");
+    } else {
+        out.push_str("配好之后告诉我结果。\n");
+    }
+    out
 }
