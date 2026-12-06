@@ -680,7 +680,7 @@ mod macos_impl {
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::{classify, Foreground};
-    use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+    use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
     use std::sync::OnceLock;
 
     type Display = c_void;
@@ -729,7 +729,7 @@ mod linux_impl {
 
     fn api() -> Option<&'static Api> {
         API.get_or_init(|| unsafe {
-            let handle = libc_dlopen(b"libX11.so.6\0");
+            let handle = libc_dlopen(b"libX11.so.6\0".as_ptr());
             if handle.is_null() {
                 return None;
             }
@@ -829,9 +829,10 @@ mod linux_impl {
             }
             let root = (api.root)(dpy);
             let active = window_prop(api, dpy, root, c"_NET_ACTIVE_WINDOW");
-            let win = match active {
+            // X11 的属性值按 long 读出来（x86_64 上是 i64），窗口号却是无符号的 XID。
+            let win: c_ulong = match active {
                 Some(p) if p.actual_type == XA_WINDOW && p.format == 32 => {
-                    p.items.first().copied().unwrap_or(0)
+                    p.items.first().copied().unwrap_or(0) as c_ulong
                 }
                 _ => 0,
             };
