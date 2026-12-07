@@ -75,31 +75,53 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
   // 减掉它才是猫的画面（stage）里的坐标（见下面 onGlobalMouse）。
   let headroomPx = 0;
   let headroomTimer = 0;
-  // 气泡底边离舞台顶边的间隙（px）。必须比气泡上下浮动（agent-bubble-core.css 里
-  // hpBubbleBob 的 -4px）再多出几像素，否则最上面一行浮到最高点时会被窗口顶切掉半行。
-  const BUBBLE_GAP = 8;
+  // 气泡上下浮动（agent-bubble-core.css 里 hpBubbleBob）的最大位移：-4px × 整体缩放。
+  const BUBBLE_BOB = 4;
+  // 气泡底边离舞台顶的视觉间隙（px × 整体缩放）→ 写成 CSS 变量 --bubble-gap。
+  const BUBBLE_VISUAL_GAP = 8;
+  // 浮到最高点之后还要留的余量（px × 整体缩放）：吸收取整 / 亚像素 / 主题层可能加的描边阴影。
+  const BUBBLE_TOP_PAD = 4;
   // 主进程那边 `pet_headroom` 的上限（240 × 整体缩放）。这边先夹一遍：
   // 免得「以为撑了 300」而窗口其实只撑了 240，全局鼠标坐标就会偏 60px。
   const HEADROOM_MAX = 240;
 
-  // 量气泡栈的高度 → 报给主进程。
+  // 量「窗口顶边必须离舞台顶多远」→ 报给主进程。
   //
-  // debounce 60ms：气泡是一行一行冒出来的（后端每来一次广播就多一行），
-  // 每次都报会让窗口来回抖好几下。
+  // ⚠️ 量的是**实际几何**，不是「气泡栈高度 + 某个常数」：
+  // 舞台顶边到气泡栈顶边的距离里已经含了 --bubble-gap、主题层的行高 / 边框 / 行间隙
+  // （doodle 和 glass 两套的数不一样），再叠上浮动位移和余量。
+  // 窗口顶边在「舞台顶 − 留白」，留白必须盖过这段距离，否则最上面一行浮到最高点时
+  // 会被窗口顶切掉半行（气泡底边是圆的、顶边被削平就是这个症状）。
+  //
+  // ⚠️ 用 getElementById 现取，不依赖下面那个 const：applyConfig 在它之前就会跑。
+  function measureHeadroom(): number {
+    const host = document.getElementById('agentBubbles');
+    const stageEl = document.getElementById('stage');
+    if (!host || !stageEl) return 0;
+    const hb = host.getBoundingClientRect();
+    // 没有气泡（容器是 display:none，矩形高 0）→ 留白收回去。
+    if (hb.height <= 0) return 0;
+    const scale = Number(config.scale) || 1;
+    const need = stageEl.getBoundingClientRect().top - hb.top + (BUBBLE_BOB + BUBBLE_TOP_PAD) * scale;
+    return Math.max(0, Math.min(Math.ceil(need), Math.round(HEADROOM_MAX * scale)));
+  }
+
+  function reportHeadroom() {
+    const want = measureHeadroom();
+    // 变化不到 2px 不报（主进程那边自己也有 1px 的门槛）。
+    if (Math.abs(want - headroomPx) < 2) return;
+    headroomPx = want;
+    if (api.setHeadroom) api.setHeadroom(want);
+  }
+
   function scheduleHeadroom() {
     clearTimeout(headroomTimer);
-    headroomTimer = setTimeout(() => {
-      // ⚠️ 用 getElementById 现取，不依赖下面那个 const：applyConfig 在它之前就会跑。
-      const host = document.getElementById('agentBubbles');
-      const h = host ? host.getBoundingClientRect().height : 0;
-      const scale = Number(config.scale) || 1;
-      // 没有气泡（h = 0，容器是 display:none）→ 留白收回去。
-      const want = h > 0 ? Math.min(Math.round(h + BUBBLE_GAP * scale), Math.round(HEADROOM_MAX * scale)) : 0;
-      // 变化不到 2px 不报（主进程那边自己也有 1px 的门槛）。
-      if (Math.abs(want - headroomPx) < 2) return;
-      headroomPx = want;
-      if (api.setHeadroom) api.setHeadroom(want);
-    }, 60);
+    headroomTimer = 0;
+    // 往上涨：**立刻**报。新冒出来的气泡已经在画了，窗口晚一帧撑高就有一帧被切掉
+    //   （猫钉在窗口底部、窗口顶边往上长，所以猫不会跟着跳）。
+    // 往回缩：debounce 60ms —— 气泡是一行一行收掉的，别让窗口顶边来回抖。
+    if (measureHeadroom() > headroomPx) reportHeadroom();
+    else headroomTimer = setTimeout(reportHeadroom, 60);
   }
 
   // 界面风格（glass 液态玻璃 / doodle 涂鸦）。气泡的配色跟着它走 ——
@@ -216,8 +238,9 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
       // 「允许鼠标躁动」：开关 + 强度（存 0..1）。
       mouseJitter: !!config.mouseJitter,
       mouseJitterAmount: config.mouseJitterAmount,
-      // 键盘布局（65 / 98 / 108）、键盘朝向（朝猫 / 朝观众）、帧率上限（auto / 60 / 30）。
-      keyboardLayout: oneOf(config.keyboardLayout, ['65', '98', '108'], '65'),
+      // 键盘配列（100 / 95 / 80 / 75 / 70 / 65 / 60）、键盘朝向（朝猫 / 朝观众）、帧率上限（auto / 60 / 30）。
+      // 旧版的 '98' / '108' 也放行 —— cat.ts 会把它们换算成 '95' / '100'。
+      keyboardLayout: oneOf(config.keyboardLayout, ['100', '95', '80', '75', '70', '65', '60', '98', '108'], '65'),
       keyboardFacing: oneOf(config.keyboardFacing, ['cat', 'viewer'], 'cat'),
       fpsCap: oneOf(config.fpsCap, ['auto', '60', '30'], 'auto')
     });
@@ -246,7 +269,8 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     const scale = Number(config.scale) || 1;
     document.documentElement.style.setProperty('--scene-scale', String(scale));
     // 气泡底边离舞台顶的间隙（agent-bubble-core.css 用它算 bottom）。
-    document.documentElement.style.setProperty('--bubble-gap', (BUBBLE_GAP * scale).toFixed(2) + 'px');
+    // 这只是**视觉**上的间距：留白是现量的（measureHeadroom），改它不会让气泡被切。
+    document.documentElement.style.setProperty('--bubble-gap', (BUBBLE_VISUAL_GAP * scale).toFixed(2) + 'px');
     // 换了语言，气泡上的字也要跟着变 —— 气泡自己记着上一次的状态。
     if (bubbles) bubbles.setLang(lang);
     // 缩放变了 → 舞台高度、间隙都变了，重新量一次气泡留白。

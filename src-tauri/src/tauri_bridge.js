@@ -277,6 +277,8 @@
   };
 
   window.menuAPI = {
+    // 渲染进程量好菜单面板的实际大小之后报给主进程，主进程把菜单窗口改成这个尺寸。
+    setSize: (width, height) => invoke('menu_resize', { width: Number(width), height: Number(height) }),
     onItems: cb => listen('menu:items', items => cb(items || [])),
     getItems: () => cache.menuItems || [],
     requestItems: cb => {

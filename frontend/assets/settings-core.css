@@ -200,3 +200,11 @@ textarea.prompt {
 .macremap-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 3px 0; }
 .macremap-row select { max-width: 150px; min-width: 0; }
 .macremap-row button { font-size: 12px; padding: 4px 10px; }
+
+/* 键盘配列预览：按配列数据画出来的小图（settings.ts 的 renderKbPreview）。
+   颜色只走语义变量；大配列整体缩小，所以七张图是同一个比例。 */
+.kb-preview { margin: 2px 0 6px; max-width: 300px; }
+.kb-preview svg { display: block; width: 100%; height: 64px; color: var(--ui-text); }
+.kb-preview .kb-board { fill: var(--ui-panel); stroke: var(--ui-stroke); stroke-width: .06; }
+.kb-preview .kb-key { fill: currentColor; opacity: .5; }
+.kb-preview .kb-key.accent { fill: var(--ui-accent); opacity: 1; }

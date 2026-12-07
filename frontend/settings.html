@@ -121,11 +121,17 @@
     <!-- 键盘配列 / 朝向：只是「键盘长什么样」，所以跟显示键盘放一起。 -->
     <label class="row"><span data-i18n="keyboardLayout">键盘配列</span>
       <select id="keyboardLayout">
-        <option value="65" data-i18n="kbLayout65">65%（紧凑）</option>
-        <option value="98" data-i18n="kbLayout98">98 键</option>
-        <option value="108" data-i18n="kbLayout108">108 键（全尺寸）</option>
+        <option value="100" data-i18n="kbLayout100">100%（全尺寸）</option>
+        <option value="95" data-i18n="kbLayout95">95%（980）</option>
+        <option value="80" data-i18n="kbLayout80">80%（TKL）</option>
+        <option value="75" data-i18n="kbLayout75">75%</option>
+        <option value="70" data-i18n="kbLayout70">70%</option>
+        <option value="65" data-i18n="kbLayout65">65%</option>
+        <option value="60" data-i18n="kbLayout60">60%</option>
       </select>
     </label>
+    <!-- 配列预览：settings.ts 用 keyboard-layouts.ts 的数据直接画出来，纯装饰（读屏跳过）。 -->
+    <div id="kbPreview" class="kb-preview" aria-hidden="true"></div>
     <label class="row"><span data-i18n="keyboardFacing">键盘朝向</span>
       <select id="keyboardFacing">
         <option value="cat" data-i18n="kbFacingCat">面向猫</option>

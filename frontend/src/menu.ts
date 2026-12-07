@@ -45,6 +45,33 @@ import type { MenuItem } from './bridge';
     setTheme('glass');
   }
 
+  // ---------- 面板尺寸：量好报给主进程 ----------
+  //
+  // ⚠️ 菜单窗口的尺寸归主进程管（tauri.conf.json 管不着它），以前是写死的
+  //   216×176 —— 菜单项一多，底下几项就被窗口切掉看不见了。
+  //   主进程算不准：九种语言里同一句话长短差一倍，两套主题的分隔线粗细也不同。
+  //   只有这里能量准，所以每次画完都量一次报上去。
+  //
+  // ⚠️ 量的时候要把 CSS 里的「不许超过窗口」放开（max-height）和
+  //   「宽度跟着窗口走」放开（width: max-content），否则量到的永远是窗口现在的尺寸。
+  let lastSize = '';
+  function reportSize() {
+    const prevMaxH = menuEl.style.maxHeight;
+    const prevWidth = menuEl.style.width;
+    menuEl.style.maxHeight = 'none';
+    menuEl.style.width = 'max-content';
+    const r = menuEl.getBoundingClientRect();
+    menuEl.style.maxHeight = prevMaxH;
+    menuEl.style.width = prevWidth;
+    // 多报 2px：窗口尺寸换算成物理像素时会取整，差 0.5px 就能把右边那条边切掉。
+    const w = Math.ceil(r.width) + 2;
+    const h = Math.ceil(r.height) + 2;
+    const key = w + 'x' + h;
+    if (key === lastSize) return;
+    lastSize = key;
+    if (api.setSize) api.setSize(w, h);
+  }
+
   function render(list: MenuItem[]) {
     items = Array.isArray(list) ? list : [];
     // 每次重绘都要把高亮清掉 —— 见上面 cursor 的注释。
@@ -84,6 +111,9 @@ import type { MenuItem } from './bridge';
 
       menuEl.appendChild(btn);
     }
+
+    // 画完量一次 —— 菜单项变了（暂停 / 隐藏 / 换语言）尺寸都可能变。
+    reportSize();
   }
 
   // 收到主进程推来的菜单项。
@@ -128,7 +158,16 @@ import type { MenuItem } from './bridge';
 
   // 收到「界面风格变了」的广播（设置页或编辑器改了风格）。
   if (api.onUiThemeChanged) {
-    api.onUiThemeChanged(theme => setTheme(theme));
+    api.onUiThemeChanged(theme => {
+      setTheme(theme);
+      // 两套主题的分隔线粗细不一样，高度会差几个像素。
+      reportSize();
+    });
+  }
+
+  // 字体是异步加载的：加载完再量一次，免得第一次量到的是回退字体的宽度。
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => reportSize()).catch(() => {});
   }
 
   // 键盘：Esc 关闭，上下键移动高亮。

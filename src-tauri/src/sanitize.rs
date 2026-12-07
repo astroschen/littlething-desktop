@@ -221,6 +221,19 @@ fn to_enum(value: Option<&Value>, allowed: &[&str], fallback: &str) -> String {
     }
 }
 
+/// 键盘配列：七种（100 / 95 / 80 / 75 / 70 / 65 / 60）。
+///
+/// 旧版的名字换算成新的："108" → "100"（全尺寸），"98" → "95"（980 / 1800）。
+/// 用户升级后配置里还写着老名字，不换算的话会悄悄掉回默认。
+fn to_layout(value: Option<&Value>, fallback: &str) -> String {
+    const ALLOWED: &[&str] = &["100", "95", "80", "75", "70", "65", "60"];
+    match value.and_then(|v| v.as_str()) {
+        Some("108") => "100".to_string(),
+        Some("98") => "95".to_string(),
+        _ => to_enum(value, ALLOWED, fallback),
+    }
+}
+
 /// 多显示器绑定：`free` / `primary` / 显示器序号（0 起，上限 99）。
 ///
 /// 序号写成数字也认（`"monitor": 1` 和 `"monitor": "1"` 等价）。
@@ -337,7 +350,7 @@ pub fn sanitize_config(raw: &Value) -> Config {
         hotkey_toggle_pause: to_hotkey(f("hotkeyTogglePause"), &d.hotkey_toggle_pause),
         position: normalize_position(f("position")),
         skin_ui: to_enum(f("skinUi"), &["glass", "doodle"], &d.skin_ui),
-        keyboard_layout: to_enum(f("keyboardLayout"), &["65", "98", "108"], &d.keyboard_layout),
+        keyboard_layout: to_layout(f("keyboardLayout"), &d.keyboard_layout),
         keyboard_facing: to_enum(f("keyboardFacing"), &["cat", "viewer"], &d.keyboard_facing),
         fps_cap: to_enum(f("fpsCap"), &["auto", "60", "30"], &d.fps_cap),
         fullscreen_yield: to_bool(f("fullscreenYield"), d.fullscreen_yield),
@@ -564,12 +577,27 @@ mod tests {
     // -- 新增的枚举字段 ----------------------------------------------------
 
     #[test]
+    fn keyboard_layout_takes_seven_and_maps_legacy_names() {
+        // 七种配列都原样认。
+        for id in ["100", "95", "80", "75", "70", "65", "60"] {
+            let cfg = sanitize_config(&json!({ "keyboardLayout": id }));
+            assert_eq!(cfg.keyboard_layout, id);
+        }
+        // 旧版的名字换算成新的，不掉回默认。
+        assert_eq!(sanitize_config(&json!({ "keyboardLayout": "98" })).keyboard_layout, "95");
+        assert_eq!(sanitize_config(&json!({ "keyboardLayout": "108" })).keyboard_layout, "100");
+        // 认不出的退回默认。
+        assert_eq!(sanitize_config(&json!({ "keyboardLayout": "87" })).keyboard_layout, "65");
+        assert_eq!(sanitize_config(&json!({})).keyboard_layout, "65");
+    }
+
+    #[test]
     fn enum_fields_only_take_whitelisted_values() {
         let cfg = sanitize_config(&json!({
-            "keyboardLayout": "108", "keyboardFacing": "viewer", "fpsCap": "30",
+            "keyboardLayout": "75", "keyboardFacing": "viewer", "fpsCap": "30",
             "language": "ja", "monitor": "2", "mcpEnabled": true
         }));
-        assert_eq!(cfg.keyboard_layout, "108");
+        assert_eq!(cfg.keyboard_layout, "75");
         assert_eq!(cfg.keyboard_facing, "viewer");
         assert_eq!(cfg.fps_cap, "30");
         assert_eq!(cfg.language, "ja");

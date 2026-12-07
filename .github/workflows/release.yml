@@ -2,6 +2,9 @@ name: Release
 
 # 打 tag 即发布：三个平台各跑一个 job，产物汇总后由 release job 挂到同一条 Release 上。
 #
+# ⚠️ 打 tag 之前先推 main、等 CI 绿。第一个 job（verify-ci）会等这个提交上的 CI
+#    （ci.yml）跑完：没跑过或没通过就直接失败，不发布。
+#
 # 本仓库的 Release **只发 Tauri 版**（v2，Windows 走 WebView2、
 # macOS 走 WKWebView、Linux 走 WebKitGTK）。
 # Electron 版（v1）已经整体迁移掉了，它的源码在 git 历史 `beb7d22` 里，
@@ -39,8 +42,55 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # 闸门：这个提交上的 CI（ci.yml）必须跑完并且全绿，后面的构建才开工。
+  # 本机的 cargo check 只看得到本机平台，Linux 那边 `#[cfg(target_os = "linux")]` 的代码
+  # 只有 CI 能编 —— v1.0.10 第一次发布就是推完立刻打 tag，Linux 编译失败才发现。
+  verify-ci:
+    name: Require CI green on this commit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Wait for CI on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            echo "Not a tag push ($GITHUB_REF) - nothing to gate."
+            exit 0
+          fi
+          # 只看 main 上 push 出来的那几次（PR 里同一个提交不算 —— 旧 PR 的绿灯不该放行），
+          # 取最新的一次：重跑过的以重跑为准。
+          for i in $(seq 1 40); do
+            latest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=20"               | jq -c '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.run_number) | last')
+            if [ "$latest" = "null" ]; then
+              echo "::error::No CI run on main for commit $SHA. Push the commit to main, wait for CI to pass, then tag it."
+              exit 1
+            fi
+            status=$(jq -r '.status' <<<"$latest")
+            if [ "$status" != "completed" ]; then
+              echo "CI is $status on $SHA - waiting ($i/40)"
+              sleep 30
+              continue
+            fi
+            if [ "$(jq -r '.conclusion' <<<"$latest")" = "success" ]; then
+              echo "CI is green on $SHA (run $(jq -r '.run_number' <<<"$latest"))."
+              exit 0
+            fi
+            echo "::error::CI did not pass on $SHA:"
+            jq -r '"  \(.name) \(.event) run \(.run_number) -> \(.conclusion) \(.html_url)"' <<<"$latest"
+            exit 1
+          done
+          echo "::error::Timed out waiting for CI on $SHA."
+          exit 1
+
   build-tauri:
     name: Build Tauri ${{ matrix.name }}
+    needs: [verify-ci]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -379,6 +429,7 @@ jobs:
   #   少数镜像版本上那个 gcc 出过问题，所以下面先探测，探不到就用 choco 装一个。
   build-portable:
     name: Build Windows portable (single file exe)
+    needs: [verify-ci]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

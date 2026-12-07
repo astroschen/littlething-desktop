@@ -4,6 +4,7 @@ name: CI
 #
 # 三件事：
 #   0. 前端（TypeScript + Vite）—— 类型检查 + 构建出 frontend/dist
+#      + 纯数据检查（build-support/test-frontend.mjs：配列形状、九种语言文案齐全）
 #      （Rust 那边在**编译期**把 frontend/dist 嵌进 exe，目录不存在直接编不过，
 #        所以这一步必须排在 cargo 前面）
 #   1. cargo test —— 配置护栏（src-tauri/src/sanitize.rs）和
@@ -53,6 +54,10 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
+
+      - name: Frontend data checks
+        # 配列数据的形状（每排等宽、键位不重复）和九种语言的文案齐全 —— 纯数据，秒级。
+        run: npm run test:frontend
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable

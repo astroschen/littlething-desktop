@@ -308,7 +308,7 @@ export interface MenuItem {
   type: string;
   label?: string;
   action?: string;
-  /** 快捷键提示。⚠️ Rust 的 `MenuItem` 现在不发这个字段（Electron 时代的遗留），留着类型是为了那几行渲染代码。 */
+  /** 右侧显示的快捷键提示（主进程按配置里的快捷键填；留空禁用时没有这个字段）。 */
   accel?: string;
 }
 
@@ -427,4 +427,6 @@ export interface MenuAPI {
   pick: (action: string) => Promise<void>;
   close: () => Promise<void>;
   onUiThemeChanged: (cb: (theme: string) => void) => void;
+  /** 把量到的菜单面板大小报给主进程（主进程据此改菜单窗口的尺寸）。 */
+  setSize: (width: number, height: number) => Promise<void>;
 }

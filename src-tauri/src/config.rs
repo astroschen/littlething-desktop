@@ -274,12 +274,13 @@ pub fn tr(lang: &str, key: &str) -> &'static str {
         "demoTitle" => pick("小叽 · 演示", "小叽 · 展示", "LittleThing · Demo", "小叽 · デモ", "小叽 · 데모", "LittleThing · Demo", "LittleThing · Démo", "LittleThing · Demo", "LittleThing · Демо"),
         "skinEditorTitle" => pick("小叽 · 自定义皮肤", "小叽 · 自訂皮膚", "LittleThing · Custom Skin", "小叽 · カスタムスキン", "小叽 · 커스텀 스킨", "LittleThing · Skin personalizado", "LittleThing · Skin personnalisé", "LittleThing · Eigenes Fell", "LittleThing · Свой окрас"),
         "trayTip" => pick("小叽 · 桌宠", "小叽 · 桌面寵物", "LittleThing · Desktop Pet", "小叽 · デスクトップペット", "小叽 · 데스크톱 펫", "LittleThing · Mascota de escritorio", "LittleThing · Mascotte de bureau", "LittleThing · Desktop-Haustier", "LittleThing · Питомец рабочего стола"),
-        "togglePet" => pick("显示 / 隐藏 小叽", "顯示 / 隱藏 小叽", "Show / Hide LittleThing", "小叽を表示 / 非表示", "小叽 표시 / 숨기기", "Mostrar / ocultar LittleThing", "Afficher / masquer LittleThing", "LittleThing anzeigen / ausblenden", "Показать / скрыть LittleThing"),
+        "hidePet" => pick("隐藏小叽（照常监听）", "隱藏小叽（照常監聽）", "Hide LittleThing (keep listening)", "小叽を非表示（監視は継続）", "小叽 숨기기(감시 계속)", "Ocultar LittleThing (seguir escuchando)", "Masquer LittleThing (écoute maintenue)", "LittleThing ausblenden (hört weiter zu)", "Скрыть LittleThing (продолжать слушать)"),
+        "showPet" => pick("显示小叽", "顯示小叽", "Show LittleThing", "小叽を表示", "小叽 표시", "Mostrar LittleThing", "Afficher LittleThing", "LittleThing anzeigen", "Показать LittleThing"),
         "settings" => pick("设置…", "設定…", "Settings…", "設定…", "설정…", "Ajustes…", "Réglagages…", "Einstellungen…", "Настройки…"),
         "resetPosition" => pick("窗口回到屏幕内", "視窗回到螢幕內", "Bring Window On Screen", "ウィンドウを画面内に戻す", "창을 화면 안으로", "Traer la ventana a la pantalla", "Ramener la fenêtre à l'écran", "Fenster zurück auf den Bildschirm", "Вернуть окно на экран"),
         "checkUpdate" => pick("检查更新…", "檢查更新…", "Check for Updates…", "更新を確認…", "업데이트 확인…", "Buscar actualizaciones…", "Rechercher des mises à jour…", "Nach Updates suchen…", "Проверить обновления…"),
-        "pauseListening" => pick("暂停监听并隐藏", "暫停監聽並隱藏", "Pause listening & hide", "監視を一時停止して隠す", "감시 일시정지 및 숨기기", "Pausar escucha y ocultar", "Suspendre l'écoute et masquer", "Überwachung pausieren und ausblenden", "Приостановить слежение и скрыть"),
-        "resumeListening" => pick("恢复监听并显示", "恢復監聽並顯示", "Resume listening & show", "監視を再開して表示", "감시 재개 및 표시", "Reanudar escucha y mostrar", "Reprendre l'écoute et afficher", "Überwachung fortsetzen und anzeigen", "Возобновить слежение и показать"),
+        "pauseListening" => pick("暂停监听并隐藏（防反作弊）", "暫停監聽並隱藏（防反作弊）", "Pause listening & hide (anti-cheat)", "監視を一時停止して隠す（チート対策）", "감시 일시정지 및 숨기기(안티치트)", "Pausar escucha y ocultar (antitrampas)", "Suspendre l'écoute et masquer (anti-triche)", "Überwachung pausieren und ausblenden (Anti-Cheat)", "Приостановить слежение и скрыть (античит)"),
+        "resumeListening" => pick("恢复监听并显示小叽", "恢復監聽並顯示小叽", "Resume listening & show LittleThing", "監視を再開して小叽を表示", "감시 재개 및 小叽 표시", "Reanudar escucha y mostrar LittleThing", "Reprendre l'écoute et afficher LittleThing", "Überwachung fortsetzen und LittleThing anzeigen", "Возобновить слежение и показать LittleThing"),
         "relaunchAdmin" => pick("以管理员身份重启", "以系統管理員身分重新啟動", "Relaunch as Administrator", "管理者として再起動", "관리자 권한으로 다시 시작", "Reiniciar como administrador", "Relancer en administrateur", "Als Administrator neu starten", "Перезапустить от имени администратора"),
         "quit" => pick("退出", "結束", "Quit", "終了", "종료", "Salir", "Quitter", "Beenden", "Выход"),
         _ => "",
@@ -440,6 +441,49 @@ pub fn debug_log(message: &str) {
                     let _ = writeln!(f, "{}", message);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 窗口标题 / 托盘提示 / 右键菜单用到的每个 key，在九种语言里都得有字。
+    ///
+    /// `tr` 认不出的 key 返回空串 —— 菜单项会变成一行空白，用户只看到「点了没反应」。
+    /// 以后加了菜单项忘了补翻译，这个测试会红。
+    #[test]
+    fn menu_keys_have_text_in_every_language() {
+        const KEYS: [&str; 13] = [
+            "settingsTitle",
+            "demoTitle",
+            "skinEditorTitle",
+            "trayTip",
+            "hidePet",
+            "showPet",
+            "settings",
+            "resetPosition",
+            "checkUpdate",
+            "pauseListening",
+            "resumeListening",
+            "relaunchAdmin",
+            "quit",
+        ];
+        for key in KEYS {
+            for lang in CONCRETE_LANGUAGES {
+                let text = tr(lang, key);
+                assert!(!text.is_empty(), "tr({:?}, {:?}) is empty", lang, key);
+            }
+        }
+    }
+
+    /// 认不出的语言码要落到九种之一，不能把界面弄成空的。
+    #[test]
+    fn unknown_language_falls_back_to_a_real_language() {
+        for raw in ["", "xx", "klingon", "auto", "zh-Hans", "pt-BR"] {
+            let lang = resolve_language(raw);
+            assert!(CONCRETE_LANGUAGES.contains(&lang), "{:?} -> {:?}", raw, lang);
         }
     }
 }

@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { ParametricGeometry } from 'three/examples/jsm/geometries/ParametricGeometry.js';
 import { createSkins } from './skins';
+import { LAYOUTS, DEFAULT_LAYOUT, normalizeLayoutId, type LayoutId } from './keyboard-layouts';
 
 // ---------- 颜色管理 / 光照单位 ----------
 //
@@ -39,8 +40,8 @@ export interface CatOptions {
   stillEyes?: boolean;
   /** 第一帧真的画出来之后调用一次（启动自检 / 冒烟测试用）。 */
   onFirstFrame?: () => void;
-  /** 键盘布局：65%（默认）/ 98 键 / 108 键全尺寸。 */
-  keyboardLayout?: '65' | '98' | '108';
+  /** 键盘布局：'100' / '95' / '80' / '75' / '70' / '65'（默认）/ '60'。旧版的 '98' / '108' 会换算成 '95' / '100'。 */
+  keyboardLayout?: string;
   /** 键盘面朝谁：'cat'（默认，数字排在靠近镜头一侧）/ 'viewer'（转 180°，数字排在里侧）。 */
   keyboardFacing?: 'cat' | 'viewer';
   /** 帧率上限：'auto'（默认，60 忙 / 30 闲 / 15 深闲）/ '60'（始终 60）/ '30'（最多 30）。 */
@@ -301,63 +302,20 @@ const horizon = new THREE.Mesh(new THREE.BoxGeometry(40, 0.05, 0.05), deskEdge);
 
 /* ---------- 键盘布局数据 ----------
  *
- * 每颗键是 `[code, 宽度(u), 标签, 跨几排]`：
- *   code —— Rust 全局钩子发来的那套名字（KeyA / Digit1 / Backquote / Escape / F1 /
- *           Numpad0 …）。认不出的 code 只是永远不亮，不影响别的。
- *   空位 —— `['', 宽度, '']`：只占宽度、不建键帽（真键盘上键与键之间的缝）。
- *   跨排 —— 第四项。数字小键盘的「+」和「回车」在真键盘上占两排高。
- *
- * 每排的宽度加起来必须相等（三张表都是），键托的宽高是从排布数据算出来的，
- * 不再写死 15 / 5。板子越宽每格就越小 —— 窗口只有 420×360，总宽得留在原来的
- * 2.7 附近：65% 正好 2.7（保持不变），98 是 2.85，108 是 2.82。
+ * 排布数据在 keyboard-layouts.ts（七种配列：100% / 95% / 80% / 75% / 70% / 65% / 60%）。
+ * 这里只负责照着它把键帽建出来。
  */
-type KeySlot = [code: string, width: number, label: string, rowSpan?: number];
-const ROWS: KeySlot[][] = [
-  [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫']],
-  [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\']],
-  [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎']],
-  [['ShiftLeft',2.25,'⇧'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧']],
-  [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',7.5,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ControlRight',1.25,'⌃']]
-];
-// 98 键（6 排 × 22.5u）：F 排 + 18u 的主键区（标准 15u 右边接 3u 的编辑键）+ 4 列数字小键盘。
-const ROWS_98: KeySlot[][] = [
-  [['Escape',1,'esc'],['',1,''],['F1',1,'F1'],['F2',1,'F2'],['F3',1,'F3'],['F4',1,'F4'],['',0.5,''],['F5',1,'F5'],['F6',1,'F6'],['F7',1,'F7'],['F8',1,'F8'],['',0.5,''],['F9',1,'F9'],['F10',1,'F10'],['F11',1,'F11'],['F12',1,'F12'],['',0.25,''],['PrintScreen',1,'prt'],['ScrollLock',1,'scr'],['Pause',1,'pause'],['',4.25,'']],
-  [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫'],['Delete',1,'del'],['Home',1,'home'],['PageUp',1,'pgup'],['',0.5,''],['NumLock',1,'num'],['NumpadDivide',1,'/'],['NumpadMultiply',1,'*'],['NumpadSubtract',1,'-']],
-  [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\'],['Insert',1,'ins'],['End',1,'end'],['PageDown',1,'pgdn'],['',0.5,''],['Numpad7',1,'7'],['Numpad8',1,'8'],['Numpad9',1,'9'],['NumpadAdd',1,'+',2]],
-  [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎'],['',3.5,''],['Numpad4',1,'4'],['Numpad5',1,'5'],['Numpad6',1,'6'],['',1,'']],
-  [['ShiftLeft',2.25,'⇧'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧'],['',3.5,''],['Numpad1',1,'1'],['Numpad2',1,'2'],['Numpad3',1,'3'],['NumpadEnter',1,'⏎',2]],
-  [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',7.5,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ControlRight',1.25,'⌃'],['',3.5,''],['Numpad0',2,'0'],['NumpadDecimal',1,'.'],['',1,'']]
-];
-// 108 键（6 排 × 22.5u）：经典全尺寸 —— 15u 主键区 + 3u 编辑区（方向键在它下面）+ 0.5u 缝 + 4 列数字小键盘。
-// F 排跟真键盘一样：Esc 后空 1u，三组 F 键之间各空 0.5u，PrtSc/ScrLk/Pause 前空 0.25u
-// （所以它们落在编辑区上方偏右 0.25u 的位置 —— 真键盘就是这样，不是笔误）。
-const ROWS_108: KeySlot[][] = [
-  [['Escape',1,'esc'],['',1,''],['F1',1,'F1'],['F2',1,'F2'],['F3',1,'F3'],['F4',1,'F4'],['',0.5,''],['F5',1,'F5'],['F6',1,'F6'],['F7',1,'F7'],['F8',1,'F8'],['',0.5,''],['F9',1,'F9'],['F10',1,'F10'],['F11',1,'F11'],['F12',1,'F12'],['',0.25,''],['PrintScreen',1,'prt'],['ScrollLock',1,'scr'],['Pause',1,'pause'],['',4.25,'']],
-  [['Backquote',1,'`'],['Digit1',1,'1'],['Digit2',1,'2'],['Digit3',1,'3'],['Digit4',1,'4'],['Digit5',1,'5'],['Digit6',1,'6'],['Digit7',1,'7'],['Digit8',1,'8'],['Digit9',1,'9'],['Digit0',1,'0'],['Minus',1,'-'],['Equal',1,'='],['Backspace',2,'⌫'],['Insert',1,'ins'],['Home',1,'home'],['PageUp',1,'pgup'],['',0.5,''],['NumLock',1,'num'],['NumpadDivide',1,'/'],['NumpadMultiply',1,'*'],['NumpadSubtract',1,'-']],
-  [['Tab',1.5,'⇥'],['KeyQ',1,'Q'],['KeyW',1,'W'],['KeyE',1,'E'],['KeyR',1,'R'],['KeyT',1,'T'],['KeyY',1,'Y'],['KeyU',1,'U'],['KeyI',1,'I'],['KeyO',1,'O'],['KeyP',1,'P'],['BracketLeft',1,'['],['BracketRight',1,']'],['Backslash',1.5,'\\'],['Delete',1,'del'],['End',1,'end'],['PageDown',1,'pgdn'],['',0.5,''],['Numpad7',1,'7'],['Numpad8',1,'8'],['Numpad9',1,'9'],['NumpadAdd',1,'+',2]],
-  [['CapsLock',1.75,'⇪'],['KeyA',1,'A'],['KeyS',1,'S'],['KeyD',1,'D'],['KeyF',1,'F'],['KeyG',1,'G'],['KeyH',1,'H'],['KeyJ',1,'J'],['KeyK',1,'K'],['KeyL',1,'L'],['Semicolon',1,';'],['Quote',1,"'"],['Enter',2.25,'⏎'],['',3.5,''],['Numpad4',1,'4'],['Numpad5',1,'5'],['Numpad6',1,'6'],['',1,'']],
-  [['ShiftLeft',1.25,'⇧'],['IntlBackslash',1,'\\'],['KeyZ',1,'Z'],['KeyX',1,'X'],['KeyC',1,'C'],['KeyV',1,'V'],['KeyB',1,'B'],['KeyN',1,'N'],['KeyM',1,'M'],['Comma',1,','],['Period',1,'.'],['Slash',1,'/'],['ShiftRight',2.75,'⇧'],['',1,''],['ArrowUp',1,'↑'],['',1,''],['',0.5,''],['Numpad1',1,'1'],['Numpad2',1,'2'],['Numpad3',1,'3'],['NumpadEnter',1,'⏎',2]],
-  [['ControlLeft',1.25,'⌃'],['AltLeft',1.25,'⌥'],['MetaLeft',1.25,'⌘'],['Space',6.25,'space'],['MetaRight',1.25,'⌘'],['AltRight',1.25,'⌥'],['ContextMenu',1.25,'menu'],['ControlRight',1.25,'⌃'],['ArrowLeft',1,'←'],['ArrowDown',1,'↓'],['ArrowRight',1,'→'],['',0.5,''],['Numpad0',2,'0'],['NumpadDecimal',1,'.'],['',1,'']]
-];
-// 每个布局一个 unit：板子总宽 = 排数最宽的那一排 × unit。
-// 65 是 15u × 0.18 = 2.7（今天的样子，一个像素都不动）；
-// 98 是 22.5u × 0.1266 ≈ 2.85，108 是 22.5u × 0.125 ≈ 2.81 —— 都在 2.7 加一点余量的范围内，
-// 420×360 的窗口里整块板子仍然完整可见。
-const LAYOUTS = {
-  '65': { unit: 0.18, rows: ROWS },
-  '98': { unit: 0.1266, rows: ROWS_98 },
-  '108': { unit: 0.125, rows: ROWS_108 }
-};
-type LayoutId = keyof typeof LAYOUTS;
 /** 键盘面朝谁：'cat' = 面朝猫（今天的默认），'viewer' = 转 180° 面朝屏幕前的人。 */
 type Facing = 'cat' | 'viewer';
 
-const KB = { unit: 0.18, z0: 0.92, x0: 0 }, KEY_TOP = 0.2;
+const KB = { unit: 0.18, z0: 0.92, nearZ: 0.92 + 5 * 0.18, x0: 0 }, KEY_TOP = 0.2;
 const DESK_DX = 0.2825;                                  // keyboard + mouse together are centred on the cat
-// 键区「靠近镜头」的那条边。所有布局都钉在今天的位置上（65% 板子数字排的外沿 = 1.82），
-// 更深的板子朝猫那边长，而不是朝窗口底边长 —— 后者会被窗口切掉。
+// 键区「靠近镜头」的那条边。基准位置钉在 65% 板子数字排的外沿（1.82）。
+// 更深的板子（75% / 80%）先朝镜头这边长，最多长到 KB_MAX_DEPTH，再深才朝猫那边长：
+// 猫的前爪就搭在键区边上，键区往猫那边伸太多会被爪子压住（75% 第一版就是这样）。
 const KB_NEAR_Z = 0.92 + 5 * 0.18;
-const KB65_WIDTH = 15 * 0.18;                            // 今天的板子总宽，鼠标的让位从它算起
+const KB_MAX_DEPTH = 0.9;
+const KB_BASE_WIDTH = 2.7;                               // 最窄的两块板子（60% / 65%）的总宽，鼠标的让位从它算起
 const board = new THREE.Group(); scene.add(board);
 const roundedSlab = (w, d, r, hgt) => { const sh = new THREE.Shape(), x = w / 2, y = d / 2; sh.moveTo(-x + r, -y); sh.lineTo(x - r, -y); sh.quadraticCurveTo(x, -y, x, -y + r); sh.lineTo(x, y - r); sh.quadraticCurveTo(x, y, x - r, y); sh.lineTo(-x + r, y); sh.quadraticCurveTo(-x, y, -x, y - r); sh.lineTo(-x, -y + r); sh.quadraticCurveTo(-x, -y, -x + r, -y);
   const g = new THREE.ExtrudeGeometry(sh, { depth: hgt, bevelEnabled: false, curveSegments: 6 }); g.rotateX(-Math.PI / 2); return g; };
@@ -367,7 +325,7 @@ const KEYCAP = { plain: new THREE.Color('#fbfbf3'), mod: new THREE.Color('#e3dfc
 const keys = new Map<string, KeyCap>(), mouseColor = new THREE.Color('#fbfbf3'), hitColor = new THREE.Color('#b9d36b');
 // 假敲的候选键（字母区）。换布局后要重算，所以放在这里由 buildKeyboard 填，不能在别处写死。
 let AGENT_KEYS: string[] = [];
-let kbLayout: LayoutId = '65', kbFacing: Facing = 'cat', kbWidth = KB65_WIDTH;
+let kbLayout: LayoutId = DEFAULT_LAYOUT, kbFacing: Facing = 'cat', kbWidth = KB_BASE_WIDTH;
 const MOUSE_AT = V(-1.795 + DESK_DX, 0, 1.08);
 const mouseGroup = new THREE.Group(); mouseGroup.position.copy(MOUSE_AT); scene.add(mouseGroup);
 // Which paw works the mouse, and which way the desk set is laid out. The picture mirrors its owner: a mouse in the owner's right
@@ -379,13 +337,16 @@ function keyTone(code: string, w: number) {
     : (w > 1 && code !== 'Space') || /^(Alt|Meta|Control)/.test(code) ? KEYCAP.mod : KEYCAP.plain;
 }
 // 按布局数据把键帽建出来。换布局时先拆旧的：几何体尺寸各不相同，不能复用。
-function buildKeyboard(id: LayoutId) {
-  const L = LAYOUTS[id] || LAYOUTS['65'];
-  kbLayout = LAYOUTS[id] ? id : '65';
+function buildKeyboard(id: string) {
+  const layout = normalizeLayoutId(id);
+  const L = LAYOUTS[layout];
+  kbLayout = layout;
   const rows = L.rows, n = rows.length, unit = L.unit;
   const W = rows.reduce((m, r) => Math.max(m, r.reduce((a, k) => a + k[1], 0)), 0);
   KB.unit = unit; kbWidth = W * unit;
-  KB.z0 = KB_NEAR_Z - n * unit;        // 靠近猫的那条边（plainTap / reachGoal 拿它当基准）
+  const depth = n * unit;
+  KB.nearZ = KB_NEAR_Z + Math.max(0, depth - KB_MAX_DEPTH);
+  KB.z0 = KB.nearZ - depth;        // 靠近猫的那条边（plainTap / reachGoal 拿它当基准）
   for (const k of keys.values()) { board.remove(k.mesh); k.mesh.geometry.dispose(); (k.mesh.material as THREE.Material).dispose(); }
   keys.clear();
   boardBase.geometry.dispose();
@@ -409,12 +370,12 @@ function buildKeyboard(id: LayoutId) {
 function syncKeyboard() {
   const depth = LAYOUTS[kbLayout].rows.length * KB.unit;
   board.position.x = DESK_DX * DESK_DIR;
-  board.position.z = KB_NEAR_Z - depth / 2;
+  board.position.z = KB.nearZ - depth / 2;
   board.rotation.y = kbFacing === 'viewer' ? Math.PI : 0;
   const c = Math.cos(board.rotation.y), s = Math.sin(board.rotation.y);
   keys.forEach(k => { k.x = board.position.x + k.ox * c + k.oz * s; k.z = board.position.z - k.ox * s + k.oz * c; });
   // 板子变宽了就把鼠标往外推同样多，别让它们叠在一起（65% 时多出来的是 0，位置不变）。
-  MOUSE_AT.x = (DESK_DX - 1.795 - Math.max(0, (kbWidth - KB65_WIDTH) / 2)) * DESK_DIR;
+  MOUSE_AT.x = (DESK_DX - 1.795 - Math.max(0, (kbWidth - KB_BASE_WIDTH) / 2)) * DESK_DIR;
 }
 function setHanded(leftMouse) {
   DESK_DIR = leftMouse ? -1 : 1; MOUSE_PAW = leftMouse ? 'R' : 'L';
@@ -424,7 +385,7 @@ function setHanded(leftMouse) {
 // owner's left hand is the paw on the right of the picture; when the board is turned to face the viewer that flips back.
 const LEFT_HAND = new Set(['Escape', 'F1', 'F2', 'F3', 'F4', 'F5', 'Backquote', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'CapsLock', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'ShiftLeft', 'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'ControlLeft', 'AltLeft', 'MetaLeft']);
 const pawFor = code => (LEFT_HAND.has(code) === (kbFacing === 'cat')) ? 'R' : 'L';
-buildKeyboard('65');
+buildKeyboard(DEFAULT_LAYOUT);
 const mouseBody = new THREE.Mesh(new THREE.SphereGeometry(0.3, 24, 16), flat('#fbfbf3')); mouseBody.scale.set(0.7, 0.42, 1.2); mouseBody.position.y = 0.1; mouseGroup.add(mouseBody);
 const mouseRim = new THREE.Mesh(mouseBody.geometry, back('#1c1d1a')); mouseRim.scale.set(0.77, 0.47, 1.27); mouseRim.position.y = 0.1; mouseGroup.add(mouseRim);
 const mouseBtn = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.16), flat('#1c1d1a')); mouseBtn.position.set(0, 0.215, 0.24); mouseGroup.add(mouseBtn);
@@ -3788,11 +3749,12 @@ function applyOptions(o) {
     S.jitterAmount = clamp(+o.mouseJitterAmount || 0, 0, 1);
   }
   // 键盘布局：换布局要重建键帽（旧键帽的尺寸跟新布局对不上）。
-  // 认不出的值一律当 '65' —— 跟配置护栏一个脾气：脏数据只坏一个字段。
+  // 认不出的值一律当默认（65%）—— 跟配置护栏一个脾气：脏数据只坏一个字段。
+  // 旧版的 '98' / '108' 由 normalizeLayoutId 换算成 '95' / '100'。
   // 用 `!== undefined` 而不是 `in`：宿主把一份「字段没填」的设置整体传进来时
-  // （keyboardLayout: undefined）不该把已经选好的布局悄悄打回 65。
+  // （keyboardLayout: undefined）不该把已经选好的布局悄悄打回默认。
   if (o.keyboardLayout !== undefined) {
-    const id: LayoutId = o.keyboardLayout === '98' || o.keyboardLayout === '108' ? o.keyboardLayout : '65';
+    const id = normalizeLayoutId(o.keyboardLayout);
     if (id !== kbLayout) {
       // 先把手上的键都松开：旧 code 在新布局里可能根本不存在，
       // 留着会让前爪一直按在空气上。标签气泡记的也是旧键的坐标，一并清掉。

@@ -112,6 +112,13 @@ struct MenuState {
     rect: Option<(f64, f64, f64, f64)>,
     /// 菜单所在那块屏幕的缩放比（光标物理坐标 -> 逻辑坐标要用）
     scale: f64,
+    /// 菜单窗口该多大（逻辑像素）—— 渲染进程量好面板后报上来。
+    ///
+    /// ⚠️ 以前这里是两个写死的常量（216×176），菜单项一多下面几项就被窗口切掉了。
+    ///    菜单项的文字长度随语言变（九种语言），高度也随风格变，
+    ///    主进程算不准，所以改成「前端量、后端记」。
+    ///    还没量到之前用 [`MENU_W`] × [`MENU_H`] 兜底。
+    size: (f64, f64),
     /// 菜单弹出**之前**系统前台窗口的句柄（HWND 存成整数）。
     ///
     /// ⚠️ 为什么存 isize 而不是 HWND：
@@ -167,19 +174,61 @@ struct MenuItem {
     label: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     action: Option<&'static str>,
+    /// 右侧显示的快捷键提示（配置里留空 = 用户禁用了这条快捷键，不显示）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accel: Option<String>,
 }
 
-fn context_menu_items(lang: &str, paused: bool) -> Vec<MenuItem> {
+/// 菜单右侧那三条快捷键提示：设置 / 隐藏小叽 / 暂停监听。
+///
+/// 串直接取配置里用户填的那个 —— 设置页能改，也能留空禁用（留空就不显示）。
+struct MenuAccels {
+    settings: Option<String>,
+    toggle_pet: Option<String>,
+    toggle_pause: Option<String>,
+}
+
+impl MenuAccels {
+    fn from_config(cfg: &Config) -> Self {
+        let one = |s: &str| {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        };
+        Self {
+            settings: one(&cfg.hotkey_open_settings),
+            toggle_pet: one(&cfg.hotkey_toggle_pet),
+            toggle_pause: one(&cfg.hotkey_toggle_pause),
+        }
+    }
+}
+
+/// 右键菜单的菜单项。
+///
+/// ⚠️ 「隐藏小叽」和「暂停监听并隐藏」**不是同一件事**，名字得让人一眼看出来：
+///   - 隐藏小叽：只是窗口不显示，键鼠钩子**还挂着** —— 适合「专心干活别看见猫」。
+///   - 暂停监听并隐藏：钩子整个卸掉，进程里一个键盘钩子都没有 —— 给反作弊看的。
+/// `hidden` / `paused` 决定各自显示哪一句，所以两项的文字都跟着状态走。
+fn context_menu_items(lang: &str, paused: bool, hidden: bool, accels: &MenuAccels) -> Vec<MenuItem> {
     let mut items = vec![
-        MenuItem { kind: "item", label: Some(tr(lang, "togglePet")), action: Some("toggle-pet") },
-        MenuItem { kind: "item", label: Some(tr(lang, "settings")), action: Some("settings") },
-        MenuItem { kind: "item", label: Some(tr(lang, "resetPosition")), action: Some("reset-position") },
-        MenuItem { kind: "item", label: Some(tr(lang, "checkUpdate")), action: Some("check-update") },
-        MenuItem { kind: "separator", label: None, action: None },
+        MenuItem {
+            kind: "item",
+            label: Some(tr(lang, if hidden { "showPet" } else { "hidePet" })),
+            action: Some("toggle-pet"),
+            accel: accels.toggle_pet.clone(),
+        },
+        MenuItem { kind: "item", label: Some(tr(lang, "settings")), action: Some("settings"), accel: accels.settings.clone() },
+        MenuItem { kind: "item", label: Some(tr(lang, "resetPosition")), action: Some("reset-position"), accel: None },
+        MenuItem { kind: "item", label: Some(tr(lang, "checkUpdate")), action: Some("check-update"), accel: None },
+        MenuItem { kind: "separator", label: None, action: None, accel: None },
         MenuItem {
             kind: "item",
             label: Some(tr(lang, if paused { "resumeListening" } else { "pauseListening" })),
             action: Some("toggle-pause"),
+            accel: accels.toggle_pause.clone(),
         },
     ];
     // 只有 Windows 有「提权」这回事（UIPI：管理员窗口的输入普通进程收不到）。
@@ -188,8 +237,9 @@ fn context_menu_items(lang: &str, paused: bool) -> Vec<MenuItem> {
         kind: "item",
         label: Some(tr(lang, "relaunchAdmin")),
         action: Some("relaunch-admin"),
+        accel: None,
     });
-    items.push(MenuItem { kind: "item", label: Some(tr(lang, "quit")), action: Some("quit") });
+    items.push(MenuItem { kind: "item", label: Some(tr(lang, "quit")), action: Some("quit"), accel: None });
     items
 }
 
@@ -313,7 +363,8 @@ fn build_init_script(
     let skin = get_worn_skin(app, &cfg.skin_id);
     let input_status = lock(&state.input).status();
     let paused = state.paused.load(Ordering::Relaxed);
-    let menu_items = context_menu_items(&cfg.language, paused);
+    let hidden = state.user_hidden.load(Ordering::Relaxed);
+    let menu_items = context_menu_items(&cfg.language, paused, hidden, &MenuAccels::from_config(&cfg));
     let headphone_state = lock(&state.headphone_state).clone();
 
     let cache = serde_json::json!({
@@ -773,8 +824,10 @@ fn show_context_menu(app: &AppHandle, screen_x: f64, screen_y: f64) {
         let cfg = lock(&state.config);
         if cfg.skin_ui == "doodle" { "doodle" } else { "glass" }
     };
-    let menu_w = MENU_W;
-    let menu_h = MENU_H;
+    // 菜单窗口是自绘的 HTML，尺寸由渲染进程量好报上来（`menu_resize`）。
+    // 报上来之前先用建窗口时的那个大小 —— 菜单项变多 / 换语言后文案变长，
+    // 写死尺寸的话底下几项会被窗口切掉（v1.0.10 就是这么翻车的）。
+    let (menu_w, menu_h) = lock(&state.menu).size;
 
     // ---- 定位 ---------------------------------------------------------
     //
@@ -793,29 +846,7 @@ fn show_context_menu(app: &AppHandle, screen_x: f64, screen_y: f64) {
             }
         }
     }
-    let mut x = screen_x / screen_scale;
-    let mut y = screen_y / screen_scale;
-
-    // 把菜单夹回工作区里（贴边时翻到另一边）。
-    if let Ok(monitors) = app.available_monitors() {
-        for mon in monitors {
-            let area = mon.work_area();
-            let sf = mon.scale_factor();
-            let ax = area.position.x as f64 / sf;
-            let ay = area.position.y as f64 / sf;
-            let aw = area.size.width as f64 / sf;
-            let ah = area.size.height as f64 / sf;
-            if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
-                if x + menu_w > ax + aw - 8.0 {
-                    x = (x - menu_w).max(ax + 8.0);
-                }
-                if y + menu_h > ay + ah - 8.0 {
-                    y = (y - menu_h).max(ay + 8.0);
-                }
-                break;
-            }
-        }
-    }
+    let (x, y) = clamp_menu_position(app, screen_x / screen_scale, screen_y / screen_scale, menu_w, menu_h);
 
     // ---- 显示 ---------------------------------------------------------
     //
@@ -868,9 +899,13 @@ fn show_context_menu(app: &AppHandle, screen_x: f64, screen_y: f64) {
     debug_log_ts("menu: show begin");
     let _ = win.emit("ui:theme-changed", theme);
     debug_log_ts("menu: emitted theme");
-    let lang = lock(&state.config).language.clone();
+    let (lang, accels) = {
+        let cfg = lock(&state.config);
+        (cfg.language.clone(), MenuAccels::from_config(&cfg))
+    };
     let paused = state.paused.load(Ordering::Relaxed);
-    let _ = win.emit("menu:items", context_menu_items(&lang, paused));
+    let hidden = state.user_hidden.load(Ordering::Relaxed);
+    let _ = win.emit("menu:items", context_menu_items(&lang, paused, hidden, &accels));
     debug_log_ts("menu: emitted items");
     let _ = win.set_position(tauri::LogicalPosition::new(x, y));
     debug_log_ts("menu: set_position");
@@ -1248,14 +1283,42 @@ fn refresh_titles(app: &AppHandle) {
     }
 }
 
-/// 托盘图标只能在 UI 线程上建 —— 语言变了要重建成新的 tooltip。
+/// 托盘图标只能在 UI 线程上动 —— 语言变了要把 tooltip 换成新的。
+///
+/// ⚠️ **只换 tooltip，别删了重建**：tray-icon 每次建图标都从进程内计数器取一个
+///    新的数字 id（`Shell_NotifyIconW(NIM_ADD)` 不带 GUID），而 Windows 的
+///    「任务栏 › 其他系统托盘图标」给**每个新建的图标**记一行（行里留着它的
+///    tooltip 和数字 id），删了再建 = 设置页里多一只小叽。
+///    实测：同一个 exe 切一次语言就多一行（1.0.10 攒出过 UID=2 和 UID=12 两行）。
+///    原地改走的是 `NIM_MODIFY`，图标身份不变，不会多出行。
 fn rebuild_tray(app: &AppHandle) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let _ = app2.remove_tray_by_id(TRAY_ID);
         let lang = lock(&app2.state::<AppState>().config).language.clone();
-        create_tray(&app2, &lang);
+        refresh_tray(&app2, &lang);
     });
+}
+
+/// 让托盘图标跟当前语言对齐：图标还在就**原地**刷新（图标 + tooltip），
+/// 不在了才建一个新的。
+///
+/// 「不在了」有两种：从来没建过（`tray_by_id` 找不到），或者 `NIM_MODIFY` 失败 ——
+/// 图标被系统弄丢了（睡眠期间 Explorer 重启过）。tray-icon 0.24.2 的
+/// `set_icon` / `set_tooltip` 在 `Shell_NotifyIconW` 返回 0 时会给出 `Err`，
+/// 拿这个当「图标还在不在」的判据。
+///
+/// ⚠️ 必须在 **UI 线程**上调用（跟 `create_tray` 一样）。
+fn refresh_tray(app: &AppHandle, lang: &str) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let icon = Image::from_bytes(TRAY_PNG).ok();
+        let tip = tr(lang, "trayTip");
+        if tray.set_icon(icon).is_ok() && tray.set_tooltip(Some(tip)).is_ok() {
+            return;
+        }
+        debug_log_ts("tray: in-place refresh failed, recreating");
+        let _ = app.remove_tray_by_id(TRAY_ID);
+    }
+    create_tray(app, lang);
 }
 
 /// 这次保存里**明确给了**的窗口位置（没给 / 给坏了都是 None）。
@@ -1782,8 +1845,86 @@ fn skin_changed(app: AppHandle) {
 #[tauri::command]
 fn menu_get_items(app: AppHandle) -> Vec<MenuItem> {
     let state = app.state::<AppState>();
-    let lang = lock(&state.config).language.clone();
-    context_menu_items(&lang, state.paused.load(Ordering::Relaxed))
+    let (lang, accels) = {
+        let cfg = lock(&state.config);
+        (cfg.language.clone(), MenuAccels::from_config(&cfg))
+    };
+    context_menu_items(
+        &lang,
+        state.paused.load(Ordering::Relaxed),
+        state.user_hidden.load(Ordering::Relaxed),
+        &accels,
+    )
+}
+
+/// 把菜单窗口的左上角 (x, y) 夹回「点菜单的那块屏幕」的工作区里（贴边时翻到另一边）。
+///
+/// 坐标是**逻辑**像素，屏幕工作区是物理像素 —— 要除以那块屏幕的缩放比。
+/// 找不到 (x, y) 所在的屏幕（显示器摆成奇形怪状时会发生）就原样返回。
+fn clamp_menu_position(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) -> (f64, f64) {
+    let Ok(monitors) = app.available_monitors() else {
+        return (x, y);
+    };
+    for mon in monitors {
+        let area = mon.work_area();
+        let sf = mon.scale_factor();
+        let ax = area.position.x as f64 / sf;
+        let ay = area.position.y as f64 / sf;
+        let aw = area.size.width as f64 / sf;
+        let ah = area.size.height as f64 / sf;
+        if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
+            let mut nx = x;
+            let mut ny = y;
+            if nx + w > ax + aw - 8.0 {
+                nx = (nx - w).max(ax + 8.0);
+            }
+            if ny + h > ay + ah - 8.0 {
+                ny = (ny - h).max(ay + 8.0);
+            }
+            return (nx, ny);
+        }
+    }
+    (x, y)
+}
+
+/// 渲染进程量好菜单面板的实际大小之后报上来，主进程把菜单窗口改成这个尺寸。
+///
+/// ⚠️ 窗口尺寸以前是写死的（MENU_W × MENU_H），v1.0.10 多加了两项之后
+///    底下几项直接被窗口切掉。写死也不对 —— 九种语言里菜单项长短差一倍，
+///    两套主题的分隔线粗细也不同，主进程算不准，只有渲染进程能量准。
+///    报上来的值会记住，下一次 show 用它来定位和贴边翻转。
+#[tauri::command]
+fn menu_resize(app: AppHandle, width: f64, height: f64) {
+    if !(width.is_finite() && height.is_finite()) {
+        return;
+    }
+    // 夹在合理范围内：再离谱的数也不该把窗口撑得比屏幕还大。
+    let w = width.clamp(168.0, 560.0).ceil();
+    let h = height.clamp(40.0, 720.0).ceil();
+    let state = app.state::<AppState>();
+    {
+        let mut menu = lock(&state.menu);
+        if menu.size == (w, h) {
+            return;
+        }
+        menu.size = (w, h);
+    }
+    debug_log(&format!("menu: resize {}x{}", w, h));
+    let Some(win) = app.get_webview_window(MENU_LABEL) else {
+        return;
+    };
+    let _ = win.set_size(tauri::LogicalSize::new(w, h));
+    // 菜单正开着的话，尺寸一变就可能伸到屏幕外面去 —— 按新尺寸重新贴边一次。
+    let mut menu = lock(&state.menu);
+    if !menu.open {
+        return;
+    }
+    if let Some((x, y, _, _)) = menu.rect {
+        let (nx, ny) = clamp_menu_position(&app, x, y, w, h);
+        menu.rect = Some((nx, ny, w, h));
+        drop(menu);
+        let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
+    }
 }
 
 #[tauri::command]
@@ -2001,9 +2142,9 @@ async fn updater_install(app: AppHandle) -> Result<(), String> {
 
 /// 托盘图标的 id。
 ///
-/// ⚠️ 必须有 id：睡眠唤醒后要重建托盘（睡眠期间 Explorer 可能重启过，
+/// ⚠️ 必须有 id：睡眠唤醒后要刷新托盘（睡眠期间 Explorer 可能重启过，
 ///    之前注册的图标就失效了 —— 跟 Windows 的 TaskbarCreated 一个道理）。
-///    没有 id 就摘不掉旧的，Tauri 内部会同时留着两个图标，
+///    没有 id 就既找不到也摘不掉旧的，Tauri 内部会同时留着两个图标，
 ///    表现为「任务栏上多出两只小猫」。
 const TRAY_ID: &str = "main";
 
@@ -2074,7 +2215,7 @@ fn tick_count_ms() -> u64 {
 ///
 /// 做三件事：
 ///   · 关掉可能已经僵住的菜单窗口（睡眠期间渲染进程可能卡住）
-///   · 重建托盘图标（睡眠期间 Explorer 可能重启过，图标注册失效了）
+///   · 刷新托盘图标（睡眠期间 Explorer 可能重启过，图标注册失效了）
 ///   · 重新算一次鼠标穿透裁决（睡眠时光标位置可能变了）
 fn handle_wake_up(app: &AppHandle) {
     debug_log_ts("system: woke up, recovering");
@@ -2087,15 +2228,13 @@ fn handle_wake_up(app: &AppHandle) {
     // 穿透状态重新裁决 —— 睡眠时光标可能不在猫身上。
     update_ignore_from_cursor(app);
 
-    // 托盘图标重建。
+    // 托盘图标刷新 —— 原地改，图标真丢了才重建（理由见 `refresh_tray`）。
     // ⚠️ 必须在 UI 线程上做：托盘图标底层是个隐藏窗口，
     //    摘掉旧的（DestroyWindow）和建新的都得到它所属的线程上做。
     let lang = lock(&app.state::<AppState>().config).language.clone();
     let app_clone = app.clone();
     let _ = app.run_on_main_thread(move || {
-        // 旧的先摘掉 —— 不摘的话 Tauri 内部会同时留着两个图标。
-        drop(app_clone.remove_tray_by_id(TRAY_ID));
-        create_tray(&app_clone, &lang);
+        refresh_tray(&app_clone, &lang);
     });
 }
 
@@ -2195,6 +2334,7 @@ fn main() {
                 shown_at: None,
                 rect: None,
                 scale: 1.0,
+                size: (MENU_W, MENU_H),
                 prev_fg: None,
             }),
             paused: AtomicBool::new(false),
@@ -2231,6 +2371,7 @@ fn main() {
             menu_get_items,
             menu_pick,
             menu_close,
+            menu_resize,
             pet_headroom,
             settings_monitors,
             settings_elevated_status,

@@ -1,5 +1,6 @@
 import { createSkins } from './skins';
 import { createSkinStore } from './skin-store';
+import { LAYOUTS, normalizeLayoutId } from './keyboard-layouts';
 // t 在这里改名成 tr：表里还有别的名字带 t 的本地函数（errText / errorText），
 // 而且调用点一律写成 tr(lang, key) —— 语言是显式参数，
 // 不靠某个模块级变量「猜」现在是什么语言。
@@ -1130,6 +1131,31 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
   ['showKeyboard', 'showMouse', 'leftMouse', 'autoDemo', 'globalKeys', 'globalMouse', 'mouseJitter', 'alwaysOnTop', 'autoLaunch', 'allowDrag', 'secretMode', 'headphoneMode', 'floatNotes', 'debug']
     .forEach(id => { $(id).checked = !!cfg[id]; });
 
+  // 键盘配列预览：用配列数据画一张小图（设置页下拉框下面那格）。
+  // 画的是「键盘摆在用户面前」的样子 —— 数据里每排从左往右排，
+  // 第 0 排（数字排 / F 排）在最上面。回车 / `~ / 小键盘回车用强调色，跟桌宠上的键帽一致。
+  function renderKbPreview() {
+    const box = document.getElementById('kbPreview');
+    const sel = $('keyboardLayout');
+    if (!box || !sel) return;
+    const rows = LAYOUTS[normalizeLayoutId(sel.value)].rows;
+    const w = Math.max(...rows.map(r => r.reduce((a, k) => a + k[1], 0)));
+    const n = rows.length;
+    const f = (v: number) => String(Math.round(v * 1000) / 1000);
+    let keys = '';
+    rows.forEach((row, r) => {
+      let x = 0;
+      row.forEach(([code, kw, , span = 1]) => {
+        if (code) {
+          const accent = code === 'Enter' || code === 'Backquote' || code === 'NumpadEnter';
+          keys += `<rect class="kb-key${accent ? ' accent' : ''}" x="${f(x + 0.07)}" y="${f(r + 0.07)}" width="${f(kw - 0.14)}" height="${f(span - 0.14)}" rx="0.16"/>`;
+        }
+        x += kw;
+      });
+    });
+    box.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.25 -0.25 ${f(w + 0.5)} ${f(n + 0.5)}" preserveAspectRatio="xMinYMid meet" role="presentation"><rect class="kb-board" x="-0.2" y="-0.2" width="${f(w + 0.4)}" height="${f(n + 0.4)}" rx="0.3"/>${keys}</svg>`;
+  }
+
   // 新增的几个开关单独一份清单：初始化和保存各用一次，
   // 放一起是为了以后加开关只改一处（跟上面那批一个路子）。
   const NEW_CHECKS = ['fullscreenYield', 'clickThroughLock', 'pauseOnAnticheat', 'autostartAdmin', 'mcpEnabled'];
@@ -1143,6 +1169,9 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
     const el = $(id);
     if (el) el.value = String(cfg[id] || '');
   });
+  renderKbPreview();
+  const kbSel = $('keyboardLayout');
+  if (kbSel) kbSel.addEventListener('change', renderKbPreview);
 
   // 显示器选项、提权状态、MCP 地址都要问后端才知道（都是异步的，回来再画）。
   refreshMonitors();

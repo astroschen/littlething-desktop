@@ -16,6 +16,7 @@
     "dev": "vite --config frontend/vite.config.ts",
     "build:web": "node build-support/build-web.mjs",
     "test": "node build-support/test.mjs",
+    "test:frontend": "node build-support/test-frontend.mjs",
     "smoke": "node build-support/smoke.mjs",
     "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "tauri:build": "build-support\\build-windows-gnu.bat",
