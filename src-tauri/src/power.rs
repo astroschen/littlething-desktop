@@ -24,6 +24,10 @@
 
 use serde::Serialize;
 use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::time::Instant;
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 
 // ==================== 数据 ====================
 
@@ -238,6 +242,13 @@ pub fn classify(name: &str, fullscreen: bool) -> Foreground {
     }
 }
 
+/// 前台进程是不是 CAD / 三维软件（纯函数）。
+///
+/// 键盘钩子自愈（`hook_guard`）和保密模式的 UIA 跳过表都用它。
+pub fn is_cad(name: &str) -> bool {
+    in_list(name, CAD)
+}
+
 /// 窗口矩形是不是铺满了显示器（留 2px 容差，挡住阴影 / 隐形边框）。
 pub fn is_fullscreen_rect(
     win: (i32, i32, i32, i32),
@@ -309,10 +320,41 @@ pub fn start(app: &tauri::AppHandle) {
         let mut auto_paused = false;
         let mut throttling = false;
         let mut last_report: Option<(bool, bool, bool, bool)> = None;
+        #[cfg(target_os = "windows")]
+        let mut rehook_guard = crate::hook_guard::CadKeyboardRehookGuard::default();
         loop {
             std::thread::sleep(Duration::from_millis(1000));
             let targets = crate::power_targets(&app);
-            let Some(fg) = probe() else {
+            let fg = probe();
+
+            // 键盘钩子自愈（Windows）：CAD 在前台时，按 `hook_guard` 的判断重装键盘钩子 ——
+            // 后装的钩子排在小叽前面、不调 CallNextHookEx 的话，小叽一个键也收不到。
+            #[cfg(target_os = "windows")]
+            {
+                if app
+                    .state::<crate::AppState>()
+                    .paused
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    rehook_guard.on_paused();
+                } else if crate::input::kb_hook_ready() {
+                    let (pid, hwnd) = windows_impl::foreground_identity();
+                    let cad = fg.as_ref().map(|f| is_cad(&f.name)).unwrap_or(false);
+                    let allow_confirm = !windows_impl::foreground_is_dialog();
+                    if rehook_guard.evaluate(
+                        cad,
+                        pid,
+                        hwnd,
+                        crate::input::last_typing_tick(),
+                        allow_confirm,
+                        Instant::now(),
+                    ) {
+                        crate::input::request_kb_rehook();
+                    }
+                }
+            }
+
+            let Some(fg) = fg else {
                 continue;
             };
 
@@ -391,7 +433,7 @@ mod windows_impl {
         SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+        GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
     };
 
     fn process_name(pid: u32) -> Option<String> {
@@ -467,6 +509,32 @@ mod windows_impl {
     pub fn alt_held() -> bool {
         // 两个 Alt 键都是 VK_MENU；最高位 = 现在按着。
         unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16) & 0x8000 != 0 }
+    }
+
+    /// 前台窗口的（进程 id，窗口句柄）。没有前台窗口 = (0, 0)。
+    pub fn foreground_identity() -> (u32, isize) {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd == HWND::default() {
+                return (0, 0);
+            }
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            (pid, hwnd.0 as isize)
+        }
+    }
+
+    /// 前台窗口是不是 Win32 标准对话框（`#32770`：打开 / 保存 / 提示框）。
+    pub fn foreground_is_dialog() -> bool {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd == HWND::default() {
+                return false;
+            }
+            let mut buf = [0u16; 32];
+            let len = GetClassNameW(hwnd, &mut buf);
+            len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == "#32770"
+        }
     }
 }
 

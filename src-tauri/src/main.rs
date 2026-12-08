@@ -5,6 +5,7 @@ mod audio;
 mod config;
 mod elevate;
 mod hotkey;
+mod hook_guard;
 mod input;
 mod mac_remap;
 mod mcp;
@@ -135,6 +136,8 @@ struct AppState {
     config: Mutex<Config>,
     input: Mutex<InputController>,
     pet_dragging: AtomicBool,
+    /// 拖动改了猫的位置，但还没写进配置文件（拖动中不写盘，松手才写）。
+    pet_pos_unsaved: AtomicBool,
     pet_ignoring_mouse: AtomicBool,
     last_secret_state: AtomicBool,
     is_quitting: AtomicBool,
@@ -1607,13 +1610,22 @@ fn pet_drag(app: AppHandle, dx: f64, dy: f64) {
     let mut cfg = lock(&state.config);
     // 配置里记的是猫画面的位置（没有气泡留白时的窗口位置）。
     cfg.position = Some(Position { x: nx, y: ny + headroom });
-    save_config(&app, &cfg);
+    // ⚠️ 拖动中**只改内存、不写盘**。
+    //    以前每个 pointermove 都 `save_config` 一次（解析路径 + 建目录 + 写文件），
+    //    而同步 command 是跑在主线程上的 —— 鼠标一动主线程就在写文件，
+    //    窗口跟着一步一顿（表现就是「猫不立刻跟手」）。松手时再写一次，见 `pet_dragging`。
+    state.pet_pos_unsaved.store(true, Ordering::Relaxed);
 }
 
 #[tauri::command]
 fn pet_dragging(app: AppHandle, on: bool) {
     let state = app.state::<AppState>();
     state.pet_dragging.store(on, Ordering::Relaxed);
+    if !on && state.pet_pos_unsaved.swap(false, Ordering::Relaxed) {
+        // 松手：把拖动期间攒下的位置写进配置文件（整个拖动只写这一次）。
+        let cfg = lock(&state.config);
+        save_config(&app, &cfg);
+    }
     if let Some(win) = app.get_webview_window("pet") {
         if on {
             apply_ignore_mouse(&app, &win, false);
@@ -1627,6 +1639,11 @@ fn pet_dragging(app: AppHandle, on: bool) {
 fn pet_quit(app: AppHandle) {
     let state = app.state::<AppState>();
     state.is_quitting.store(true, Ordering::Relaxed);
+    // 拖着猫的时候退出：位置还在内存里，先落盘再走。
+    if state.pet_pos_unsaved.swap(false, Ordering::Relaxed) {
+        let cfg = lock(&state.config);
+        save_config(&app, &cfg);
+    }
     lock(&state.input).stop();
     app.exit(0);
 }
@@ -2302,7 +2319,9 @@ fn main() {
     let mcp_stdio = args.iter().any(|arg| arg == "--mcp");
     MCP_STDIO.store(mcp_stdio, Ordering::Relaxed);
 
-    tauri::Builder::default()
+    // macOS 上 `set_activation_policy` 要 `&mut App`；别的平台用不到 `mut`，别让编译器念。
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 又一个实例被拉起来了（比如用户又双击了一次图标）：
             // 把猫叫出来 —— 「用户隐藏」清掉，但暂停 / 退让状态不动。
@@ -2321,6 +2340,7 @@ fn main() {
             config: Mutex::new(Config::default()),
             input: Mutex::new(InputController::new()),
             pet_dragging: AtomicBool::new(false),
+            pet_pos_unsaved: AtomicBool::new(false),
             pet_ignoring_mouse: AtomicBool::new(true),
             last_secret_state: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
@@ -2391,8 +2411,8 @@ fn main() {
             agent_prompt_for_ai,
         ])
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // macOS 的 ActivationPolicy::Accessory 不在这里设 —— 见 main() 末尾的注释：
+            // 要等 App 建好、run() 之前再设。
 
             let handle = app.handle().clone();
             let cfg = load_config(&handle);
@@ -2752,6 +2772,14 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running LittleThing");
+        .build(tauri::generate_context!())
+        .expect("error while building LittleThing");
+
+    // macOS：`ActivationPolicy::Accessory` 要对**已建好的 App** 设，而且得在 `run()` 之前 ——
+    // 这样 tao 启动事件循环、配置 NSApp 的时候它已经生效。
+    // 放在 `.setup()` 里的话，窗口是按「普通 app」的身份建出来的，
+    // 之后才切成 Accessory，容易卡在别的 Space 上（KuroCat #228 修的就是这个）。
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    app.run(|_, _| {});
 }

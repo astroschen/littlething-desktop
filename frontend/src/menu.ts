@@ -206,6 +206,12 @@ import type { MenuItem } from './bridge';
     }
   });
 
+  // 菜单窗口里再右键，不该弹出 WebView 自带的那套浏览器菜单（刷新 / 打印 / 检查…）——
+  // 菜单本身就是右键弹出来的，再弹一层很怪。桌宠窗口也是这么处理的（见 pet.ts）。
+  window.addEventListener('contextmenu', e => {
+    e.preventDefault();
+  });
+
   // 点菜单外面 = 关闭。
   //
   // ⚠️ 菜单窗口是「总是置顶 + 不抢焦点」的，点击外面这个事件收不到

@@ -643,9 +643,33 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
   };
 
   let last = { x: 0, y: 0 };
+  // 位移**攒着发**：上一次 `pet_drag` 还没回来，就把这期间的位移并进下一次。
+  //
+  // 主线程一次只处理一条命令 —— 每条命令要是比鼠标两次上报的间隔还慢，
+  // 命令就会在队列里越积越多，表现就是「猫越来越落后于鼠标」。
+  // 攒着发的话，队列里永远最多一条，窗口只会少走一两帧，不会越拖越远。
+  let pendingDrag = { dx: 0, dy: 0 };
+  let dragBusy = false;
+  function flushDrag(force: boolean) {
+    if (!pendingDrag.dx && !pendingDrag.dy) return;
+    if (dragBusy && !force) return;
+    const { dx, dy } = pendingDrag;
+    pendingDrag = { dx: 0, dy: 0 };
+    dragBusy = true;
+    const done = () => {
+      dragBusy = false;
+      if (dragging) flushDrag(false);
+    };
+    try {
+      Promise.resolve(api.drag(dx, dy)).then(done, done);
+    } catch (_) {
+      done();
+    }
+  }
   function startDrag(e) {
     dragging = true;
     last = { x: e.screenX, y: e.screenY };
+    pendingDrag = { dx: 0, dy: 0 };
     document.body.style.cursor = 'grabbing';
     // 立刻告诉主进程「正在拖动」—— 期间它不能抢焦点，
     // 否则 blur 事件会反过来把这次拖动中断掉。
@@ -661,6 +685,9 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     if (!dragging) return;
     dragging = false;
     document.body.style.cursor = '';
+    // 松手前把攒着的最后一段位移发出去（不等上一条回来）——
+    // 命令是按顺序处理的，所以 `setDragging(false)` 看到的一定是最终位置。
+    flushDrag(true);
     if (api.setDragging) api.setDragging(false);
     if (cat && cat.setDragging) cat.setDragging(false);
   }
@@ -668,7 +695,9 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
     if (!dragging) return;
     const dx = e.screenX - last.x, dy = e.screenY - last.y;
     if (!dx && !dy) return;
-    api.drag(dx, dy);
+    pendingDrag.dx += dx;
+    pendingDrag.dy += dy;
+    flushDrag(false);
     last = { x: e.screenX, y: e.screenY };
   });
   stage.addEventListener('pointerup', endDrag);

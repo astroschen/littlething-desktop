@@ -57,6 +57,27 @@ fn run_hotkey(app: &AppHandle, action: Action) {
     });
 }
 
+// ---- 键盘钩子自愈（Windows）：给 `power.rs` 的三个入口 ----
+// 状态机在 `hook_guard`，拆装钩子的动作在下面的 `win32` 模块里。
+
+/// 键盘钩子现在装没装好。
+#[cfg(target_os = "windows")]
+pub fn kb_hook_ready() -> bool {
+    win32::kb_hook_ready()
+}
+
+/// 「收到过几个打字键」的计数（0 = 从没收到过）。
+#[cfg(target_os = "windows")]
+pub fn last_typing_tick() -> u32 {
+    win32::last_typing_tick()
+}
+
+/// 请钩子线程把键盘钩子拆掉再装一遍（回到钩子链的最前面）。
+#[cfg(target_os = "windows")]
+pub fn request_kb_rehook() {
+    win32::request_kb_rehook()
+}
+
 /// 后端收到的事件计数。
 ///
 /// 用来分辨两种完全不同的故障：
@@ -1751,6 +1772,9 @@ mod macos {
 #[cfg(target_os = "windows")]
 mod win32 {
     use super::*;
+    // `AtomicU32` 只有 Windows 这边用（钩子线程 id / 打字键计数），放在模块里 import，
+    // 免得 macOS / Linux 上顶层多一条 unused import 警告。
+    use std::sync::atomic::AtomicU32;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::mpsc;
@@ -1760,10 +1784,45 @@ mod win32 {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetCursorPos, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
         UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
-        WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+        WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
         WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
         WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
+
+    /// 钩子线程的 id（装好键盘钩子之后才写）—— 重装钩子的请求要 post 到这条线程上。
+    static HOOK_TID: AtomicU32 = AtomicU32::new(0);
+    /// 键盘钩子现在装没装好。
+    static KB_HOOK_READY: AtomicBool = AtomicBool::new(false);
+    /// 「收到过几个打字键」的计数（0 = 从没收到过；1 = 装上之后还没人打过字）。
+    /// `hook_guard` 用它判断「钩子是不是还活着」。
+    static TYPING_TICKS: AtomicU32 = AtomicU32::new(0);
+    /// 别的线程请求重装键盘钩子。
+    const WM_REHOOK_KB: u32 = WM_APP + 1;
+
+    pub fn kb_hook_ready() -> bool {
+        KB_HOOK_READY.load(Ordering::Relaxed)
+    }
+
+    pub fn last_typing_tick() -> u32 {
+        TYPING_TICKS.load(Ordering::Relaxed)
+    }
+
+    /// 请钩子线程把键盘钩子拆掉再装一遍（回到钩子链的最前面）。
+    ///
+    /// 只在 `hook_guard`（CAD 在前台时）里用。钩子必须由**装它的线程**拆装，
+    /// 所以这里只是 post 一条消息过去，真正动手的是那条线程的消息循环。
+    pub fn request_kb_rehook() {
+        if !KB_HOOK_READY.load(Ordering::Relaxed) {
+            return;
+        }
+        let tid = HOOK_TID.load(Ordering::Relaxed);
+        if tid == 0 {
+            return;
+        }
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_REHOOK_KB, WPARAM(0), LPARAM(0));
+        }
+    }
 
     struct HookState {
         app: AppHandle,
@@ -1811,7 +1870,32 @@ mod win32 {
             let msg = wparam.0 as u32;
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-            if (is_down || is_up) {
+            if is_down || is_up {
+                if is_down {
+                    // 键盘钩子自愈（`hook_guard`）：记一笔「真的收到过一个打字键」。
+                    // 放在 `vk_to_code` 之前 —— 认不认得出键名跟「钩子活没活着」无关。
+                    let mapped_vk = if kb.vkCode == 0x0D && (kb.flags.0 & 0x01) != 0 {
+                        0x10D // 小键盘回车
+                    } else {
+                        kb.vkCode
+                    };
+                    let ctrl_down = HOOK_STATE.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .map(|st| st.mods.ctrl)
+                            .unwrap_or(false)
+                    });
+                    if crate::hook_guard::is_confirming_typing_key(
+                        msg,
+                        mapped_vk,
+                        kb.flags.0,
+                        ctrl_down,
+                    ) {
+                        // 0 是「从没收到过」，所以跳过 0。
+                        let next = TYPING_TICKS.load(Ordering::Relaxed).wrapping_add(1);
+                        TYPING_TICKS.store(next.max(1), Ordering::Relaxed);
+                    }
+                }
                 if let Some(key_code) = vk_to_code(kb.vkCode, kb.scanCode, kb.flags.0) {
                     HOOK_STATE.with(|cell| {
                         if let Some(st) = cell.borrow_mut().as_mut() {
@@ -1980,7 +2064,7 @@ mod win32 {
             //    Windows 这边不需要任何授权，装一个低级键盘钩子的代价
             //    也就一点点（回调里啥也不干，就等着匹配组合键）。
             let want_kb_hook = want_keyboard || hotkey_kb;
-            let h_kb = if want_kb_hook {
+            let mut h_kb = if want_kb_hook {
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), None, 0).ok()
             } else {
                 None
@@ -1990,6 +2074,9 @@ mod win32 {
             } else {
                 None
             };
+            HOOK_TID.store(tid, Ordering::Relaxed);
+            KB_HOOK_READY.store(h_kb.is_some(), Ordering::Relaxed);
+            TYPING_TICKS.store(1, Ordering::Relaxed);
             let _ = tx.send(HookStart {
                 thread_id: tid,
                 keyboard_ok: !want_kb_hook || h_kb.is_some(),
@@ -1998,6 +2085,25 @@ mod win32 {
             let mut msg = MSG::default();
             while !stop_flag.load(Ordering::Relaxed) && GetMessageW(&mut msg, None, 0, 0).as_bool()
             {
+                if msg.message == WM_REHOOK_KB {
+                    // 键盘钩子自愈（`hook_guard`）：拆掉再装一遍 → 回到钩子链的最前面。
+                    // 之前的证据作废，重新数打字键。
+                    if let Some(h) = h_kb.take() {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                    h_kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), None, 0).ok();
+                    KB_HOOK_READY.store(h_kb.is_some(), Ordering::Relaxed);
+                    TYPING_TICKS.store(1, Ordering::Relaxed);
+                    crate::config::debug_log(&format!(
+                        "win32: 键盘钩子已重装 ok={}",
+                        h_kb.is_some()
+                    ));
+                }
+            }
+            // 只清自己这一份 —— 旧线程退出时可能已经有新线程接管了。
+            let _ = HOOK_TID.compare_exchange(tid, 0, Ordering::Relaxed, Ordering::Relaxed);
+            if HOOK_TID.load(Ordering::Relaxed) == 0 {
+                KB_HOOK_READY.store(false, Ordering::Relaxed);
             }
             if let Some(h) = h_kb {
                 let _ = UnhookWindowsHookEx(h);
