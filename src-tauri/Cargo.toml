@@ -1,6 +1,6 @@
 [package]
 name = "littlething-cat-desktop"
-version = "1.0.11"
+version = "1.0.12"
 description = "小叽 3D 小猫桌面版"
 authors = ["astroschen <jtar@qq.com>"]
 edition = "2021"
