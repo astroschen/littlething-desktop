@@ -346,11 +346,14 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
           return;
         }
         if (res && res.ok) {
-          // 驻留的那条：真的跳过去了才算「了结」—— 告诉后端把它从收件箱里结掉。
-          if (el.dataset.pinned && inboxResolve) inboxResolve(id, 'jumped').catch(() => {});
-          // 结掉之后会话多半还在等确认，后端会照旧广播它 —— 先把它的瞬时行压住，
-          // 别让它顶着同一个标签原样回来（见 agent-bubble.ts 的 `mute`）。
-          if (bubbles) bubbles.mute(id);
+          // 「做完待验收」的那条：跳过去看一眼 = 验收了 —— 结掉，气泡消失。
+          // ⚠️ **只有 done 才这样**。「等你确认」的驻留行不结：跳过去不等于确认过，
+          //    它得留到你在这边把事办了、状态真的变了（继续干活 → 不再是 waiting）
+          //    才自然走；想提前结掉去设置页收件箱按「结掉」。
+          if (el.dataset.pinned && el.dataset.tone === 'done' && inboxResolve) {
+            inboxResolve(id, 'jumped').catch(() => {});
+          }
+          // 点击只带路，不碰气泡 —— 气泡只跟着任务状态走。
         }
       }).catch(() => {});
     });

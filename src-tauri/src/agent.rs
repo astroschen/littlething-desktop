@@ -548,6 +548,7 @@ impl AgentHub {
         state: AgentState,
         text: Option<String>,
         ttl: Option<Duration>,
+        project: &str,
     ) -> AgentStatePayload {
         let mut inner = lock(&self.inner);
         inner.seq = inner.seq.wrapping_add(1);
@@ -576,7 +577,11 @@ impl AgentHub {
         entry.detail = String::new();
         entry.text = text;
         entry.source = "mcp".to_string();
-        entry.project = String::new();
+        // MCP 上报也可以带项目名（`cwd` / `workspaceRoot` 只取最后一段）；
+        // 没带就沿用上次的，别把已显示的名字清空。
+        if !project.is_empty() {
+            entry.project = project.to_string();
+        }
         entry.at = now_ms();
         entry.seq = seq;
         entry.last_event = now;
@@ -1005,6 +1010,7 @@ pub fn record_external(
     text: Option<String>,
     source: Option<String>,
     ttl_ms: Option<u64>,
+    cwd: Option<String>,
 ) {
     let Some(hub) = app.try_state::<Arc<AgentHub>>() else {
         return;
@@ -1015,13 +1021,16 @@ pub fn record_external(
     let text = text.map(|t| clean_external_text(&t));
     let ttl =
         ttl_ms.map(|ms| Duration::from_millis(ms.clamp(EXTERNAL_TTL_MIN_MS, EXTERNAL_TTL_MAX_MS)));
+    // 工作目录只留最后一段当项目名 —— 完整路径不存、不进日志。
+    let project = project_label(cwd.as_deref().unwrap_or(""));
     log(&format!(
-        "agent: external {} -> {:?} ttl={:?}",
+        "agent: external {} -> {:?} ttl={:?} proj={}",
         short_id(&session_id),
         state,
-        ttl
+        ttl,
+        if project.is_empty() { "?" } else { &project },
     ));
-    let payload = hub.record_external(&session_id, state, text, ttl);
+    let payload = hub.record_external(&session_id, state, text, ttl, &project);
     let _ = app.emit("agent:state", payload);
 }
 
@@ -2917,7 +2926,7 @@ mod tests {
         assert!(list[0].ended_at.is_none());
 
         // 外部来源（MCP）的气泡不进账本：它们是一次性的通知，没有会话生命周期。
-        hub.record_external("mcp:x", AgentState::Waiting, Some("hi".into()), None);
+        hub.record_external("mcp:x", AgentState::Waiting, Some("hi".into()), None, "");
         assert_eq!(ledger.list().len(), 1);
 
         // tick 把它收成 idle（属主进程没了）：账本冻结、记下结束时刻，

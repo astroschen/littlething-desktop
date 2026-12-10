@@ -16,7 +16,9 @@ import type { AgentStatePayload, AgentState, Inbox, InboxItem } from './bridge';
 //    所以后端现在每次都带上整张表（见 agent.rs 的 `session_list`）。
 //
 // ② 驻留气泡 —— 收件箱里的条目（后端 `agent:inbox` 广播 → setInbox）：
-//    不设超时，一直挂到用户点它、真的跳过去了为止；跳不过去就留着。
+//    不设超时。「做完待验收」的：点它、真的跳过去了就结掉（跳过去看一眼 = 验收）；
+//    「等你确认」的：跳过去**不结** —— 跳过去不等于确认过，它留到你在那边把事
+//    办了、状态真的变了（不再是 waiting）才自然走；想提前结掉去设置页收件箱。
 //    数据来自账本（`agent-ledger.json`），所以关掉再开还在。
 //    排在瞬时气泡的下面（离猫头最近）—— 它是最需要用户看一眼的东西。
 //
@@ -195,8 +197,12 @@ function pinnedOf(inbox: Inbox | null | undefined, at: number): Pinned[] {
 // 前端自己不编号 —— 这样气泡上的 `#3`、设置页收件箱里的 `#3`、账本里的 `#3` 永远是同一条。
 type Spec = { cls: string; tone: string; name: string; no: string; tail: string; session: string; tip: string; pinned: boolean };
 
-// `项目名 #序号`：没有项目名就退回会话 id 的后四位；没有号（外部来源）就不显示号。
-const labelOf = (id: string, project: string, no: number) => (project || id.slice(-4)) + (no > 0 ? ' #' + no : '');
+// `项目名 #序号`：没有项目名时，外部会话（`mcp:<source>`）退回 source 名，
+// 本机会话退回会话 id 的后四位；没有号（外部来源）就不显示号。
+const labelOf = (id: string, project: string, no: number) => {
+  const fallback = id.startsWith('mcp:') ? id.slice(4) : id.slice(-4);
+  return (project || fallback) + (no > 0 ? ' #' + no : '');
+};
 
 export function createAgentBubbles(host: HTMLElement, getText: BubbleTextProvider) {
   if (!host) return null;
@@ -206,14 +212,6 @@ export function createAgentBubbles(host: HTMLElement, getText: BubbleTextProvide
   let last: { payload: AgentStatePayload; lang: string } | null = null;
   let inbox: { data: Inbox; at: number } | null = null;
   let timer = 0;
-  // 刚被用户「跳过去」的会话：id → 跳过去那一刻它的 seq。
-  //
-  // ⚠️ 为什么要有这个：跳成功之后这条已经结掉了，但会话本身还在 hub 里等确认，
-  //    后端照旧广播它 —— 它会以瞬时气泡的身份原样回来，标签一模一样，
-  //    用户看到的就是「我点了，它怎么没消失」。
-  //    所以跳过去之后先把它的瞬时行压住，等它**下一次真的有事**（seq 变大）再照常显示。
-  const muted = new Map<string, number>();
-
   function render() {
     clearTimeout(timer);
     timer = 0;
@@ -227,15 +225,8 @@ export function createAgentBubbles(host: HTMLElement, getText: BubbleTextProvide
     const pinned = pinnedOf(inbox && inbox.data, inbox ? inbox.at : now);
     const pinnedIds = new Set(pinned.map(p => p.id));
     // 已经驻留的会话不再画瞬时气泡 —— 同一个会话不出现两行。
-    // 刚被压住的（见 `muted`）也不画 —— 除非它之后又来了新动静。
     const live = last
-      ? rowsOf(last.payload, now).filter(r => {
-        if (pinnedIds.has(r.id)) return false;
-        const at = muted.get(r.id);
-        if (at === undefined) return true;
-        if (r.seq > at) { muted.delete(r.id); return true; }
-        return false;
-      })
+      ? rowsOf(last.payload, now).filter(r => !pinnedIds.has(r.id))
       : [];
     const total = pinned.length + live.length;
 
@@ -356,17 +347,8 @@ export function createAgentBubbles(host: HTMLElement, getText: BubbleTextProvide
      * 用户刚「跳过去」了这个会话：先别再画它的瞬时气泡，直到它下一次真的有新动静。
      * 会话此刻不在表里（已经关了）就不用压 —— 本来就没有行可画。
      */
-    mute(id: string) {
-      const key = String(id || '');
-      if (!key) return;
-      const list = last && Array.isArray(last.payload.sessionList) ? last.payload.sessionList : [];
-      const row = list.find(r => r && String(r.sessionId) === key);
-      if (!row) return;
-      muted.set(key, Number(row.seq) || 0);
-      render();
-    },
     /** 全清（卸载 hook / 关掉功能时用）。 */
-    clear() { last = null; inbox = null; muted.clear(); render(); },
+    clear() { last = null; inbox = null; render(); },
     /** 现在画了几个气泡（自测用）。 */
     count() { return els.size; }
   };

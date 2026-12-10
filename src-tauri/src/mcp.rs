@@ -142,6 +142,9 @@ const ID_MAX_CHARS: usize = 64;
 /// source 最多多少个字符（会话 id 是 `mcp:<source>`，别让它太长）。
 const SOURCE_MAX_CHARS: usize = 32;
 
+/// 上报的 `cwd` / `workspaceRoot` 最多多少个字符 —— 反正只留最后一段，长路径截掉即可。
+const CWD_MAX_CHARS: usize = 512;
+
 // ==================== 运行状态 ====================
 
 /// 服务在不在跑（`start` 成功之后为 true，`stop` 之后立刻为 false）。
@@ -786,6 +789,8 @@ fn tools_list() -> Vec<Value> {
                     "text": { "type": "string", "description": "气泡里显示的话（最多 72 个字符，不能有换行）。" },
                     "source": { "type": "string", "description": "谁报的（会话 id 是 mcp:<source>）。不填就是 mcp。" },
                     "session": { "type": "string", "description": "source 的别名：没给 source 时用它。" },
+                    "cwd": { "type": "string", "description": "工作目录：只取最后一段当项目名，气泡和收件箱里显示。也可用 workspaceRoot。" },
+                    "workspaceRoot": { "type": "string", "description": "cwd 的别名：没给 cwd 时用它。" },
                     "ttlMs": { "type": "integer", "description": "这条状态多久之后自己回落成 idle（毫秒，1 秒到 30 分钟之间；不填按状态默认）。" }
                 },
                 "additionalProperties": false
@@ -1108,8 +1113,21 @@ fn tool_set_agent_status(app: &AppHandle, args: &Value) -> Value {
             }
         },
     };
+    // 工作目录：只取最后一段当项目名（`project_label`），完整路径不存、不进日志。
+    let cwd = match args.get("cwd").or_else(|| args.get("workspaceRoot")) {
+        None | Some(Value::Null) => None,
+        Some(v) => v.as_str().map(|s| s.to_string()),
+    };
+    if let Some(c) = &cwd {
+        if c.chars().count() > CWD_MAX_CHARS || c.chars().any(|ch| ch.is_control()) {
+            return tool_fail(&format!(
+                "set_agent_status: cwd 最多 {} 个字符，且不能有控制字符",
+                CWD_MAX_CHARS
+            ));
+        }
+    }
     let source_for_id = source.clone().unwrap_or_else(|| "mcp".to_string());
-    crate::agent::record_external(app, state, text, source, ttl_ms);
+    crate::agent::record_external(app, state, text, source, ttl_ms, cwd);
     tool_text(&json!({
         "ok": true,
         "status": status,
