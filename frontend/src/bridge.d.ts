@@ -175,6 +175,63 @@ export interface AgentSession {
   source: string;
   /** 外部来源（MCP）上报的那句话。 */
   text?: string;
+  /** 项目目录名（只有最后一段，不带路径）；拿不到就没有。 */
+  project?: string;
+  /** 进入 `waiting` 的毫秒时间戳；不在等待里就没有。 */
+  since?: number;
+  /** 账本给这个会话发的序号（气泡上的 `#N`）；外部来源、已结掉的没有。 */
+  no?: number;
+}
+
+/** `agent_jump` 的返回：`reason` 是机器可读代号（`noSession` / `noPid` / `noWindow` / `notForeground` / `unsupported`）。 */
+export interface JumpResult {
+  ok: boolean;
+  reason: string;
+}
+
+/** 收件箱里的一条（从账本推导出来的，不另存）。 */
+export interface InboxItem {
+  id: string;
+  source: string;
+  /** 项目目录名（只有最后一段，不带路径）。 */
+  project: string;
+  /** `waiting`（在等你）/ `done`（做完了，等你验收）。 */
+  lastState: string;
+  /** 累计等了你多久（正在走的等待已经折进来）。 */
+  waitedMs: number;
+  startedAt: number;
+  endedAt: number | null;
+  /** 会话还活着 —— 可以「跳过去」。 */
+  live: boolean;
+  /** 序号（`#N`）—— 和气泡上、账本里的是同一个。 */
+  no?: number;
+}
+
+/** 收件箱：「还需要你」的那几件事。 */
+export interface Inbox {
+  needsYou: InboxItem[];
+  waiting: InboxItem[];
+  toReview: InboxItem[];
+  longestWaitMs: number;
+  total: number;
+}
+
+/** 账本里的一条：只有会话元数据（计数 / 状态 / 时长），没有 prompt、代码、工具参数、窗口标题。 */
+export interface LedgerEntry {
+  id: string;
+  source: string;
+  project: string;
+  startedAt: number;
+  endedAt: number | null;
+  lastState: string;
+  prompts: number;
+  tools: number;
+  errors: number;
+  waitedMs: number;
+  toolsUsed: Record<string, number>;
+  resolved: { at: number; how: string } | null;
+  /** 序号（`#N`）—— 同一个项目开好几个会话时靠它分清是哪一条。 */
+  no?: number;
 }
 
 /** `agent:state` */
@@ -253,6 +310,8 @@ export interface ElevatedStatus {
 export interface McpStatus {
   enabled: boolean;
   address: string;
+  /** 鉴权令牌（`Authorization: Bearer <token>`）；服务没开时后端不给。 */
+  token?: string;
 }
 
 /** macOS 键盘监听诊断（其它平台是 null）。 */
@@ -336,6 +395,16 @@ export interface PetAPI {
   /** 光标下面有没有东西（猫 / 键盘 / 鼠标 / 气泡）。只在值变了的时候调。 */
   setHit: (on: boolean) => Promise<void>;
   onAgentState: (cb: (p: AgentStatePayload) => void) => void;
+  /** 点气泡 → 把那个会话的窗口提到前台（「带路」）。 */
+  jumpToAgent?: (sessionId: string) => Promise<JumpResult>;
+  /** 打开设置页的收件箱（驻留气泡里跳不过去的条目点一下走这里）。 */
+  openInbox?: () => Promise<void>;
+  /** 收件箱现在有什么（启动时拉一次快照，之后靠 onInbox 推）。 */
+  inboxList?: () => Promise<Inbox>;
+  /** 结掉一条：`how` 是机器可读代号（`jumped` = 点了驻留气泡、真的跳过去了）。 */
+  inboxResolve?: (id: string, how: string) => Promise<boolean>;
+  /** 收件箱变了（后端 `agent:inbox`）。 */
+  onInbox?: (cb: (inbox: Inbox) => void) => void;
   getHeadphoneState: () => HeadphoneState | null;
   onHeadphoneState: (cb: (p: HeadphoneState) => void) => void;
   openSettings: () => Promise<void>;
@@ -383,6 +452,15 @@ export interface SettingsAPI {
   agentUninstallHook: (target?: string) => Promise<AgentStatus>;
   /** 「复制提示词」：别的客户端该怎么配（交给 AI 去装）。 */
   agentPromptForAi: (lang?: string) => Promise<string>;
+  // ---- 收件箱 / 账本（后端 ledger.rs；收件箱从账本推导，不另存一份）----
+  inboxList: () => Promise<Inbox>;
+  /** 用户说「结掉了」。`how`：`handled`（已经在终端处理了）；`seen` 是「跳过去」时自动记的。 */
+  inboxResolve: (id: string, how: string) => Promise<boolean>;
+  onInbox: (cb: (inbox: Inbox) => void) => void;
+  ledgerList: () => Promise<LedgerEntry[]>;
+  ledgerClear: () => Promise<boolean>;
+  /** 收件箱里的「跳过去」：跟桌宠气泡点一下是同一件事。 */
+  agentJump: (sessionId: string) => Promise<JumpResult>;
   getMonitors: () => Promise<MonitorInfo[]>;
   getElevatedStatus: () => Promise<ElevatedStatus>;
   /** 以管理员身份重启（Windows）。成功后本进程会自己退出。 */

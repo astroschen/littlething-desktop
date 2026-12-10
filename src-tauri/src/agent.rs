@@ -31,6 +31,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::ledger::{Ledger, Observation, LEDGER_FILE};
+
 /// 应用的 identifier —— 必须跟 `tauri.conf.json` 里的 `identifier` 一致。
 ///
 /// ⚠️ 为什么这里要手写一份：
@@ -305,6 +307,17 @@ pub struct SessionInfo {
     pub seq: u64,
     /// 这个会话来自哪个客户端（`claude-code` / `cursor` / `antigravity` / `copilot` / `mcp`…）。
     pub source: String,
+    /// 项目名 —— agent 工作目录的**最后一段**（`D:\code\git\littlething-desktop` → `littlething-desktop`）。
+    /// 完整路径不存、不广播；拿不到就是空串。
+    pub project: String,
+    /// 进入 `waiting` 的时刻（毫秒时间戳）；不在等待就是 `None`。
+    /// 前端拿它显示「等了多久」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// 账本给这个会话发的序号（气泡上的 `#N`）—— 同一个项目开好几个会话时靠它分清是哪一条。
+    /// 没有（外部来源、或者账本里已经结掉）就是 `None`，前端不显示号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no: Option<u32>,
     /// 这个会话自己带的那句话（外部来源上报的原文）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -377,6 +390,15 @@ struct SessionRecord {
     expires_at: Option<Instant>,
     /// 来自哪个客户端（见 `Target::key`；外部上报是 `mcp`）。
     source: String,
+    /// 项目名（工作目录的最后一段，见 `project_label`）；拿不到就是空串。
+    project: String,
+    /// 什么时候进的 `waiting` —— 前端显示「等了多久」用。
+    ///
+    /// ⚠️ 只在**刚进** waiting 时记一次；已经在等的时候又来一条 waiting 事件
+    ///    （同一个确认框又提醒了一遍）不重置，否则等待时长会被打断重来。
+    waiting_since: Option<Instant>,
+    /// 账本给这个会话发的序号（见 [`SessionInfo::no`]）；外部来源一直是 `None`。
+    no: Option<u32>,
 }
 
 struct HubInner {
@@ -390,17 +412,27 @@ struct HubInner {
 /// 多会话记账 + socket 令牌。
 pub struct AgentHub {
     inner: Mutex<HubInner>,
+    /// 账本：会话元数据落盘。`record` / `tick` 顺带更新它。
+    ///
+    /// ⚠️ 锁顺序永远是 hub → 账本（见 `ledger.rs` 顶上的说明）。
+    ledger: Arc<Ledger>,
 }
 
 impl AgentHub {
-    fn new(token: String) -> Self {
+    fn new(token: String, ledger: Arc<Ledger>) -> Self {
         Self {
             inner: Mutex::new(HubInner {
                 sessions: HashMap::new(),
                 token,
                 seq: 0,
             }),
+            ledger,
         }
+    }
+
+    /// 账本（`ledger_list` / `ledger_clear` / 退出前落盘用）。
+    pub fn ledger(&self) -> &Arc<Ledger> {
+        &self.ledger
     }
 
     /// 令牌对不对。
@@ -418,17 +450,25 @@ impl AgentHub {
     }
 
     /// 记一笔，返回广播用的快照。
+    ///
+    /// `project` 是**已经**过 `project_label` 的项目名（调用方保证不带路径）。
+    ///
+    /// `event` 是 hook 事件名 —— 账本按它计数（`UserPromptSubmit` / `PreToolUse` /
+    /// `PostToolUseFailure`）；`SessionEnd` 还要立刻落盘。
     fn record(
         &self,
         session_id: &str,
+        event: &str,
         state: AgentState,
         detail: &str,
         owner_pid: Option<u32>,
         source: &str,
+        project: &str,
     ) -> AgentStatePayload {
         let mut inner = lock(&self.inner);
         inner.seq = inner.seq.wrapping_add(1);
         let seq = inner.seq;
+        let now = Instant::now();
         let entry = inner
             .sessions
             .entry(session_id.to_string())
@@ -439,17 +479,31 @@ impl AgentHub {
                 seq: 0,
                 done_since: None,
                 owner_pid: None,
-                last_event: Instant::now(),
+                last_event: now,
                 text: None,
                 expires_at: None,
                 source: String::new(),
+                project: String::new(),
+                waiting_since: None,
+                no: None,
             });
         entry.state = state;
         entry.detail = detail.to_string();
         entry.at = now_ms();
         entry.seq = seq;
-        entry.last_event = Instant::now();
+        entry.last_event = now;
         entry.source = source.to_string();
+        // 这次没带项目名（hook 没给 `cwd`）就沿用上次的 —— 会话不会半路换目录，
+        // 不该因此把已经知道的丢掉。
+        if !project.is_empty() {
+            entry.project = project.to_string();
+        }
+        // 刚进 waiting 才记起点；已经在等的时候再来一条 waiting 不重置。
+        entry.waiting_since = if state == AgentState::Waiting {
+            entry.waiting_since.or(Some(now))
+        } else {
+            None
+        };
         // hook 事件不带气泡原文，也不用外部 TTL —— 显式清掉，
         // 免得同一个 id 上一次外部上报的残留跟着这次一起广播。
         entry.text = None;
@@ -464,6 +518,22 @@ impl AgentHub {
         } else {
             None
         };
+        // 账本（锁顺序 hub → 账本）：只喂元数据 —— 事件名、状态、工具名、来源、项目名。
+        self.ledger.observe(
+            Observation {
+                id: session_id,
+                event,
+                state: state_name(state),
+                tool: detail,
+                source,
+                project,
+                ended: event == "SessionEnd",
+            },
+            now,
+            entry.at,
+        );
+        // 账本刚给这个会话发过号（或它手里本来就有号）—— 气泡上的 `#N` 和收件箱里的对得上。
+        entry.no = self.ledger.number_of(session_id);
         snapshot_locked(&inner)
     }
 
@@ -497,12 +567,16 @@ impl AgentHub {
                 text: None,
                 expires_at: None,
                 source: String::new(),
+                project: String::new(),
+                waiting_since: None,
+                no: None,
             });
         entry.state = state;
         // 外部来源没有「工具名」—— `detail` 留空，气泡里的话走 `text`。
         entry.detail = String::new();
         entry.text = text;
         entry.source = "mcp".to_string();
+        entry.project = String::new();
         entry.at = now_ms();
         entry.seq = seq;
         entry.last_event = now;
@@ -512,7 +586,16 @@ impl AgentHub {
         } else {
             None
         };
+        // 外部上报也可能是「等你确认」：同样记一下从什么时候开始等的，
+        // 这样气泡里的「等了 N 分钟」对两种来源是一套算法。
+        entry.waiting_since = if state == AgentState::Waiting {
+            entry.waiting_since.or(Some(now))
+        } else {
+            None
+        };
         entry.expires_at = ttl.map(|d| now + d);
+        // 外部来源不进收件箱，也就没有号 —— 显式清掉，别让同一个 id 上次的残留跟着广播。
+        entry.no = None;
         snapshot_locked(&inner)
     }
 
@@ -546,6 +629,16 @@ impl AgentHub {
             .unwrap_or(false)
     }
 
+    /// 这个会话的属主进程 PID（hook 进程认出来的客户端本体）；不知道就是 `None`。
+    ///
+    /// 「带路」从它开始往上找窗口（见 `agent_window::jump`）。
+    fn owner_pid_of(&self, session_id: &str) -> Option<u32> {
+        lock(&self.inner)
+            .sessions
+            .get(session_id)
+            .and_then(|rec| rec.owner_pid)
+    }
+
     /// 每秒调一次：把「其实已经结束了」的会话收成 `idle`。有变化才返回 Some。
     ///
     /// 三条规则（按顺序）：
@@ -559,6 +652,8 @@ impl AgentHub {
     fn tick(&self) -> Option<AgentStatePayload> {
         let mut inner = lock(&self.inner);
         let mut changed = false;
+        let now = Instant::now();
+        let at = now_ms();
         for (id, rec) in inner.sessions.iter_mut() {
             if rec.state == AgentState::Idle {
                 continue;
@@ -580,6 +675,11 @@ impl AgentHub {
                 "done"
             } else if rec.owner_pid.map(|pid| !process_alive(pid)).unwrap_or(false) {
                 "owner-gone"
+            } else if rec.state == AgentState::Waiting && rec.owner_pid.is_some() {
+                // 在等人、属主还活着：那条「太久没动静」**对它不适用** ——
+                // 等你这件事不该被忘掉（收件箱靠它）。气泡自己会收（前端 TTL），
+                // 账本不停表；属主什么时候没了，上面那条规则会来收。
+                continue;
             } else if rec.last_event.elapsed() >= Duration::from_secs(active_ttl_secs(rec.state))
             {
                 "stale"
@@ -593,10 +693,17 @@ impl AgentHub {
             ));
             rec.state = AgentState::Idle;
             rec.done_since = None;
+            rec.waiting_since = None;
             rec.detail.clear();
             // 外部来源的那句话和 TTL 也一起作废 —— 下次上报会重新带。
             rec.text = None;
             rec.expires_at = None;
+            // 账本：冻结等待时长（属主进程没了才算「结束」）；`last_state` 留着。
+            // 在等人、属主又认不出来的那条也按「结束」记 —— 已经没法带路了，
+            // 等同于它关了（`ended_at` 有值 → 收件箱里归到「等你」那一摞）。
+            let ended = why == "owner-gone"
+                || (why == "stale" && rec.state == AgentState::Waiting);
+            self.ledger.freeze(id, ended, now, at);
             changed = true;
         }
         if changed {
@@ -615,6 +722,65 @@ impl AgentHub {
         } else {
             None
         }
+    }
+
+    /// 「做完了，等你验收」的条目：你把它的窗口切到前台了 → 记一笔 `seen`。
+    ///
+    /// 比的是**进程**（`agent_window::target_pids`：属主 PID、它的祖先、祖先拉起的控制台宿主
+    /// —— 窗口在终端 / IDE 那一层），不读窗口标题。
+    /// 返回有没有结掉一条。
+    #[cfg(target_os = "windows")]
+    fn auto_seen(&self) -> bool {
+        let ids = self.ledger.to_review_ids();
+        if ids.is_empty() {
+            return false;
+        }
+        let Some(foreground) = crate::agent_window::foreground_pid() else {
+            return false;
+        };
+        let table = proc_probe::table();
+        for id in ids {
+            let Some(pid) = self.owner_pid_of(&id) else {
+                continue;
+            };
+            if crate::agent_window::target_pids(pid, &table).contains(&foreground) {
+                let done = self.ledger.resolve(&id, "seen", now_ms());
+                log(&format!("agent: inbox [{}] seen", short_id(&id)));
+                return done;
+            }
+        }
+        false
+    }
+
+    /// macOS / Linux 先不做自动「看过」（要按平台认前台应用，留到后面）。
+    #[cfg(not(target_os = "windows"))]
+    fn auto_seen(&self) -> bool {
+        false
+    }
+}
+
+/// 气泡栈的优先级：数字越小越靠前（离猫头越近）。
+///
+/// 「需要你」排在「只是在忙」前面 —— 扫一眼猫头，最先看到的是在等你的那个。
+fn urgency(state: AgentState) -> u8 {
+    match state {
+        AgentState::Waiting => 0,
+        AgentState::Error => 1,
+        AgentState::Working | AgentState::Thinking => 2,
+        AgentState::Done => 3,
+        AgentState::Idle => 4,
+    }
+}
+
+/// 状态的小写名（跟 `AgentState` 的 serde 序列化名一致；账本里存的是这个）。
+pub(crate) fn state_name(state: AgentState) -> &'static str {
+    match state {
+        AgentState::Idle => "idle",
+        AgentState::Working => "working",
+        AgentState::Thinking => "thinking",
+        AgentState::Waiting => "waiting",
+        AgentState::Error => "error",
+        AgentState::Done => "done",
     }
 }
 
@@ -658,10 +824,23 @@ fn snapshot_locked(inner: &HubInner) -> AgentStatePayload {
             at: rec.at,
             seq: rec.seq,
             source: rec.source.clone(),
+            project: rec.project.clone(),
+            since: rec
+                .waiting_since
+                .map(|t| now_ms().saturating_sub(t.elapsed().as_millis() as u64)),
+            no: rec.no,
             text: rec.text.clone(),
         })
         .collect();
-    session_list.sort_by(|a, b| b.seq.cmp(&a.seq));
+    // 排序：先按「要不要你管」排（等待 > 报错 > 干活 > 完成），同级里新的在前。
+    // 气泡栈把第一行画在最下面（离猫头最近）—— 最需要你的那条贴着猫头。
+    // ⚠️ 全局 `state` 上面已经按 `seq` 挑完了，没受这个顺序影响：
+    //    猫演什么还是跟「最近有动静」走。
+    session_list.sort_by(|a, b| {
+        urgency(a.state)
+            .cmp(&urgency(b.state))
+            .then_with(|| b.seq.cmp(&a.seq))
+    });
     session_list.truncate(MAX_SESSION_LIST);
 
     match best {
@@ -704,12 +883,28 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 生成 32 位随机 hex（16 字节）当 socket 令牌。
+/// 项目名：工作目录的**最后一段**。完整路径不存、不广播、不进日志。
+///
+/// 小叽只需要知道「这是哪个项目」，不需要知道它在哪个盘、哪个用户目录下
+/// （`D:\code\git\littlething-desktop` → `littlething-desktop`）。
+/// 截到 40 个字符 —— 超长的目录名会把气泡撑破。
+/// 认不出来（空串、根目录、盘符）就返回空串，前端退回显示会话 id 的尾巴。
+fn project_label(cwd: &str) -> String {
+    cwd.trim_end_matches(&['/', '\\'][..])
+        .rsplit(&['/', '\\'][..])
+        .find(|seg| !seg.is_empty() && !seg.ends_with(':'))
+        .unwrap_or("")
+        .chars()
+        .take(40)
+        .collect()
+}
+
+/// 生成 64 位随机 hex（32 字节）当 socket 令牌 / MCP 鉴权令牌。
 ///
 /// ⚠️ 不用 rand —— 这个 crate 不许加依赖。
 ///    `RandomState` 的种子来自操作系统（每次新建都不一样），
 ///    SipHash 的输出拿来当令牌够用了：它只是用来挡「本机别的进程乱连我们的 socket」。
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let mut out = String::with_capacity(32);
@@ -728,7 +923,9 @@ fn random_token() -> String {
 /// app 启动时调一次：起 socket 服务端 + 建初始状态。
 pub fn start(app: &AppHandle) {
     let token = random_token();
-    let hub = Arc::new(AgentHub::new(token.clone()));
+    // 账本：会话元数据落盘（只存清单里的字段，见 `ledger.rs`）。
+    let ledger = Arc::new(Ledger::open(crate::config::data_dir(app).join(LEDGER_FILE)));
+    let hub = Arc::new(AgentHub::new(token.clone(), ledger));
 
     // 状态要能被命令和后台线程同时拿到 —— 放 tauri 的 managed state 里。
     app.manage(hub.clone());
@@ -763,10 +960,30 @@ pub fn start(app: &AppHandle) {
     {
         let app = app.clone();
         let hub = hub.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(1000));
-            if let Some(payload) = hub.tick() {
-                let _ = app.emit("agent:state", payload);
+        std::thread::spawn(move || {
+            let mut inbox_key = String::new();
+            loop {
+                std::thread::sleep(Duration::from_millis(1000));
+                if let Some(payload) = hub.tick() {
+                    let _ = app.emit("agent:state", payload);
+                }
+                // 「待验收」的条目：你切到它的窗口了 → 自动记一笔 `seen`。
+                hub.auto_seen();
+                // 收件箱的内容变了才广播（等待时长每秒都在变，不算「变了」）。
+                let key = hub.ledger().inbox_key();
+                if key != inbox_key {
+                    inbox_key = key;
+                    let inbox = hub.ledger().inbox();
+                    log(&format!(
+                        "agent: inbox changed: needs_you={} waiting={} to_review={}",
+                        inbox.needs_you.len(),
+                        inbox.waiting.len(),
+                        inbox.to_review.len()
+                    ));
+                    let _ = app.emit("agent:inbox", inbox);
+                }
+                // 账本攒着的改动：最多每 5 秒写一次盘。
+                hub.ledger().maybe_flush(Instant::now());
             }
         });
     }
@@ -896,15 +1113,22 @@ fn handle_hook_event(hub: Arc<AgentHub>, app: AppHandle, stream: TcpStream) {
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(32).collect())
         .unwrap_or_else(|| SOURCE.to_string());
+    // 工作目录 → 只留最后一段当项目名（`project_label`）；完整路径不存、不进日志。
+    let project = project_label(value.get("cwd").and_then(|v| v.as_str()).unwrap_or(""));
     log(&format!(
-        "agent: {} [{}] -> {:?} pid={} src={}",
+        "agent: {} [{}] -> {:?} pid={} src={} proj={}",
         event,
         short_id(session_id),
         state,
         pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
-        source
+        source,
+        if project.is_empty() { "?" } else { &project },
     ));
-    let payload = hub.record(session_id, state, detail, pid, &source);
+    let payload = hub.record(session_id, event, state, detail, pid, &source, &project);
+    // 会话结束：账本立刻落盘（不等 tick 那 5 秒）。
+    if event == "SessionEnd" {
+        hub.ledger().flush();
+    }
     let _ = app.emit("agent:state", payload);
 }
 
@@ -1083,9 +1307,10 @@ fn read_stdin_with_timeout() -> Option<String> {
 
 /// hook 送过来的 stdin。
 ///
-/// ⚠️ **只声明这四个字段**：
+/// ⚠️ **只声明这几个字段**：
 ///    serde 的 derive 会把没声明的字段直接丢掉 —— prompt、tool_input、
 ///    tool_response 这些内容既不会被读进内存，也不会落盘。
+///    `cwd` 是唯一的例外：它只用来取目录名（见 `project_label`），完整路径不存。
 #[derive(Deserialize)]
 struct HookPayload {
     #[serde(rename = "hook_event_name")]
@@ -1100,6 +1325,17 @@ struct HookPayload {
     /// 「真的在等你确认」和「只是提醒你输入框闲了」（见 `state_for_notification`）。
     #[serde(rename = "notification_type")]
     notification_type: Option<String>,
+    /// 这次会话在哪个目录里干活。
+    ///
+    /// **只用来取目录名**（`project_label`）—— 完整路径不存、不广播、不进日志。
+    /// 老版客户端不给这个字段 → `None`，气泡退回显示会话 id 的尾巴。
+    #[serde(
+        default,
+        rename = "cwd",
+        alias = "workspace_root",
+        alias = "workspaceRoot"
+    )]
+    cwd: Option<String>,
 }
 
 /// 只读 stdin 的**第一行**（别的客户端的负载是一行 JSON，而且它们不一定关 stdin）。
@@ -1184,6 +1420,16 @@ struct ForeignPayload {
     session_id: Option<String>,
     #[serde(rename = "tool_name", alias = "toolName")]
     tool_name: Option<String>,
+    /// 工作目录（各家叫法不一）；同样只用来取目录名，完整路径不存。
+    #[serde(
+        default,
+        rename = "cwd",
+        alias = "workspaceRoot",
+        alias = "workspace_root",
+        alias = "workspaceFolder",
+        alias = "workspace_folder"
+    )]
+    cwd: Option<String>,
 }
 
 /// hook 进程的主流程。
@@ -1193,8 +1439,8 @@ struct ForeignPayload {
 ///    往 stderr 吐一个字都会让客户端把错误显示给用户。
 pub fn run_hook_mode() {
     let source = hook_source_arg();
-    // (事件名, 会话 id, 工具名, Notification 类型, 要回给客户端的一行)
-    let (event, session_id, detail, notification_type, reply) = if source == "claude" {
+    // (事件名, 会话 id, 工具名, Notification 类型, 工作目录, 要回给客户端的一行)
+    let (event, session_id, detail, notification_type, cwd, reply) = if source == "claude" {
         let Some(text) = read_stdin_with_timeout() else {
             return;
         };
@@ -1210,6 +1456,7 @@ pub fn run_hook_mode() {
             payload.session_id.unwrap_or_default(),
             payload.tool_name.unwrap_or_default(),
             payload.notification_type.unwrap_or_default(),
+            payload.cwd.unwrap_or_default(),
             // Claude Code 不需要我们回话 —— 保持一个字都不输出。
             None,
         )
@@ -1237,6 +1484,7 @@ pub fn run_hook_mode() {
             session_id,
             payload.tool_name.unwrap_or_default(),
             String::new(),
+            payload.cwd.unwrap_or_default(),
             Some(reply),
         )
     };
@@ -1271,6 +1519,9 @@ pub fn run_hook_mode() {
         "pid": owner_pid(),
         // 来自哪个客户端。
         "source": source,
+        // 工作目录 —— app 那边只取最后一段当项目名（见 `project_label`），
+        // 完整路径不落盘、不进日志。
+        "cwd": cwd,
     })
     .to_string();
     if stream.write_all(line.as_bytes()).is_err() {
@@ -1293,7 +1544,7 @@ pub fn run_hook_mode() {
 // 全部手写 FFI / 读 /proc：这个 crate 不许为这点事再加依赖。
 
 #[cfg(target_os = "windows")]
-mod proc_probe {
+pub(crate) mod proc_probe {
     use std::collections::HashMap;
     use std::ffi::c_void;
 
@@ -1332,7 +1583,9 @@ mod proc_probe {
     }
 
     /// pid → (父 pid, 进程名)。整张系统进程表（一次快照，几十到几百条）。
-    fn table() -> HashMap<u32, (u32, String)> {
+    ///
+    /// `agent_window` 的「带路」要顺着整条祖先链找窗口，所以这张表对它也是公开的。
+    pub fn table() -> HashMap<u32, (u32, String)> {
         let mut map = HashMap::new();
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -2341,6 +2594,68 @@ fn status_of(app: &AppHandle) -> AgentStatus {
     }
 }
 
+/// 把某个会话的窗口提到前台（「带路」）。
+///
+/// 返回 `{ ok, reason }`：`reason` 是机器可读代号（`noSession` / `noPid` /
+/// `noWindow` / `notForeground` / `unsupported`），不是给人看的句子。
+#[tauri::command]
+pub fn agent_jump(app: AppHandle, session_id: String) -> crate::agent_window::JumpResult {
+    let pid = app
+        .try_state::<Arc<AgentHub>>()
+        .and_then(|hub| hub.owner_pid_of(&session_id));
+    let Some(pid) = pid else {
+        return crate::agent_window::JumpResult::fail("noSession");
+    };
+    let result = crate::agent_window::jump(pid);
+    log(&format!(
+        "agent: jump [{}] pid={} -> ok={} reason={}",
+        short_id(&session_id),
+        pid,
+        result.ok,
+        result.reason
+    ));
+    if !result.ok && result.reason == "noWindow" {
+        // 窗口找不到了（比如 agent 跑在 WSL / 容器 / SSH 里）：退到设置页的收件箱。
+        crate::create_settings_window_with(
+            &app,
+            Some(serde_json::json!({ "open": "inbox", "sessionId": session_id })),
+        );
+    }
+    result
+}
+
+/// 设置页问：收件箱里现在有什么（「还需要你」）。
+#[tauri::command]
+pub fn inbox_list(app: AppHandle) -> crate::ledger::Inbox {
+    app.try_state::<Arc<AgentHub>>()
+        .map(|hub| hub.ledger().inbox())
+        .unwrap_or_default()
+}
+
+/// 用户在设置页说「结掉了」。
+///
+/// `how` 是机器可读代号（账本那边有白名单，认不出的按 `false` 退回去）：
+/// `handled`（用户在设置页说「结掉」）、`seen`（自动：窗口被切到前台了）、
+/// `jumped`（点了驻留气泡、真的跳过去了）。结掉的条目从收件箱消失，账本里留着。
+#[tauri::command]
+pub fn inbox_resolve(app: AppHandle, id: String, how: String) -> bool {
+    let Some(hub) = app.try_state::<Arc<AgentHub>>() else {
+        return false;
+    };
+    let done = hub.ledger().resolve(&id, &how, now_ms());
+    if done {
+        log(&format!("agent: inbox [{}] {} (by user)", short_id(&id), how));
+        let _ = app.emit("agent:inbox", hub.ledger().inbox());
+    }
+    done
+}
+
+/// 打开设置页的收件箱（开机气泡 / 右键菜单那一项都走这里）。
+#[tauri::command]
+pub fn inbox_open(app: AppHandle) {
+    crate::create_settings_window_with(&app, Some(json!({ "open": "inbox" })));
+}
+
 /// 设置页问：装没装、装在哪、现在什么状态。
 #[tauri::command]
 pub fn agent_status(app: AppHandle) -> AgentStatus {
@@ -2440,4 +2755,177 @@ pub fn agent_prompt_for_ai(lang: String) -> String {
         out.push_str("配好之后告诉我结果。\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(state: AgentState, seq: u64) -> SessionRecord {
+        SessionRecord {
+            state,
+            detail: String::new(),
+            at: 0,
+            seq,
+            done_since: None,
+            owner_pid: None,
+            last_event: Instant::now(),
+            text: None,
+            expires_at: None,
+            source: String::new(),
+            project: String::new(),
+            waiting_since: None,
+            no: None,
+        }
+    }
+
+    #[test]
+    fn project_label_keeps_only_the_last_segment() {
+        assert_eq!(
+            project_label("D:\\code\\git\\littlething-desktop"),
+            "littlething-desktop"
+        );
+        assert_eq!(project_label("/home/me/projects/my-app/"), "my-app");
+        assert_eq!(project_label("/home/me/projects/my-app"), "my-app");
+        assert_eq!(project_label("my-app"), "my-app");
+        // 根目录 / 盘符 / 空串：认不出来就空串（前端退回显示会话 id 的尾巴）。
+        assert_eq!(project_label("/"), "");
+        assert_eq!(project_label("C:\\"), "");
+        assert_eq!(project_label(""), "");
+        // 超长截到 40 个字符。
+        let long = "a".repeat(60);
+        assert_eq!(project_label(&format!("/x/{}", long)), "a".repeat(40));
+    }
+
+    #[test]
+    fn session_list_puts_what_needs_you_first() {
+        let mut inner = HubInner {
+            sessions: HashMap::new(),
+            token: String::new(),
+            seq: 0,
+        };
+        inner.sessions.insert("done".into(), rec(AgentState::Done, 5));
+        inner
+            .sessions
+            .insert("working".into(), rec(AgentState::Working, 4));
+        inner
+            .sessions
+            .insert("waiting".into(), rec(AgentState::Waiting, 1));
+        inner
+            .sessions
+            .insert("error".into(), rec(AgentState::Error, 2));
+        inner.sessions.insert("idle".into(), rec(AgentState::Idle, 9));
+
+        let payload = snapshot_locked(&inner);
+        let order: Vec<&str> = payload
+            .session_list
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect();
+        // 等待 > 报错 > 干活 > 完成；idle 不进列表。
+        assert_eq!(order, vec!["waiting", "error", "working", "done"]);
+        assert_eq!(payload.sessions, 4);
+        // 全局状态还是跟「最近有动静」走（seq 最大的非 idle），没被排序带跑。
+        assert_eq!(payload.state, AgentState::Done);
+    }
+
+    #[test]
+    fn waiting_since_is_set_once_and_cleared() {
+        let hub = AgentHub::new("t".into(), Arc::new(Ledger::detached()));
+        // 直接比表里的**单调时钟**起点。`since` 是拿墙上时钟减出来的，
+        // 拿它比较会被「墙上时钟和单调时钟不同步」晃到 —— 第一版就是这么挂的。
+        let start = |hub: &AgentHub| {
+            lock(&hub.inner)
+                .sessions
+                .get("s")
+                .and_then(|rec| rec.waiting_since)
+        };
+        hub.record("s", "PreToolUse", AgentState::Working, "", None, "claude", "proj");
+        assert!(start(&hub).is_none());
+        let first = hub
+            .record("s", "Notification", AgentState::Waiting, "", None, "claude", "proj")
+            .session_list[0]
+            .since;
+        assert!(first.is_some());
+        let t0 = start(&hub).expect("进了 waiting 就该记起点");
+        std::thread::sleep(Duration::from_millis(5));
+        // 同一个确认框又提醒了一遍：起点不重置（等了多久从第一次问算起）。
+        hub.record("s", "Notification", AgentState::Waiting, "", None, "claude", "proj");
+        assert_eq!(start(&hub), Some(t0));
+        // 离开 waiting：清掉。
+        let out = hub
+            .record("s", "Notification", AgentState::Waiting, "", None, "claude", "proj");
+        assert!(out.session_list[0].since.is_some());
+        let out = hub
+            .record("s", "PreToolUse", AgentState::Working, "", None, "claude", "")
+            .session_list[0]
+            .since;
+        assert!(out.is_none());
+        assert!(start(&hub).is_none());
+        // 这次没带 cwd：项目名沿用上次的，不丢。
+        assert_eq!(hub.snapshot().session_list[0].project, "proj");
+    }
+
+    #[test]
+    fn hub_feeds_the_ledger() {
+        let ledger = Arc::new(Ledger::detached());
+        let hub = AgentHub::new("t".into(), ledger.clone());
+        hub.record(
+            "s",
+            "UserPromptSubmit",
+            AgentState::Working,
+            "",
+            None,
+            "claude",
+            "proj",
+        );
+        hub.record(
+            "s",
+            "PreToolUse",
+            AgentState::Working,
+            "Bash",
+            None,
+            "claude",
+            "proj",
+        );
+        hub.record(
+            "s",
+            "PostToolUseFailure",
+            AgentState::Error,
+            "",
+            None,
+            "claude",
+            "proj",
+        );
+        hub.record(
+            "s",
+            "Notification",
+            AgentState::Waiting,
+            "",
+            Some(u32::MAX), // 不存在的 PID：tick 会当成「属主进程没了」
+            "claude",
+            "proj",
+        );
+        let list = ledger.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].prompts, 1);
+        assert_eq!(list[0].tools, 1);
+        assert_eq!(list[0].errors, 1);
+        assert_eq!(list[0].tools_used.get("Bash"), Some(&1));
+        assert_eq!(list[0].last_state, "waiting");
+        assert_eq!(list[0].project, "proj");
+        assert!(list[0].ended_at.is_none());
+
+        // 外部来源（MCP）的气泡不进账本：它们是一次性的通知，没有会话生命周期。
+        hub.record_external("mcp:x", AgentState::Waiting, Some("hi".into()), None);
+        assert_eq!(ledger.list().len(), 1);
+
+        // tick 把它收成 idle（属主进程没了）：账本冻结、记下结束时刻，
+        // 但 `last_state` 留着「还在等你」。
+        hub.tick();
+        let list = ledger.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].last_state, "waiting");
+        assert!(list[0].ended_at.is_some());
+    }
 }

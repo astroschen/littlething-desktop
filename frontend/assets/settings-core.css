@@ -163,6 +163,17 @@ button:disabled { opacity: .45; cursor: default; }
    现有的 h2 是分组标题，层级再往下一级用 h3 + 小一号字。 */
 .subhead { font-size: 13px; margin: 14px 0 4px; }
 
+/* ---------- 收件箱（设置页里的「还需要你」）。 ----------
+   每条一行：左边是「哪个项目 + 怎么了 + 等了多久」，右边是「跳过去 / 结掉」。
+   颜色一律走语义变量（--ui-text-2 / --ui-stroke-2），不写死色值 ——
+   两套主题（液态玻璃 / 涂鸦）各自有对应的值。 */
+.inbox-pile { margin: 8px 0 2px; font-size: 12px; color: var(--ui-text-2); }
+.inbox-row { display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  border-top: 1px solid var(--ui-stroke-2); font-size: 12.5px; line-height: 1.5; }
+.inbox-row .inbox-what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.inbox-row .inbox-why { color: var(--ui-text-2); }
+.inbox-row button { flex: none; font-size: 12.5px; padding: 4px 10px; }
+
 /* 提示词文本框：只在剪贴板拿不到时出现，让用户自己选中复制。
    ⚠️ 主题里没有 textarea 的规则（只有 select / input），所以底色和边框要自己给。 */
 textarea.prompt {

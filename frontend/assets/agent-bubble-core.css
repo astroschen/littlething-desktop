@@ -65,11 +65,43 @@
   animation: hpBubbleBob 2.4s ease-in-out infinite;
 }
 
+/* 一行气泡分三段：图标 + 项目名 / #序号 / 状态和时长。
+ *
+ * 项目名太长时**只有它自己**被截断（带省略号），序号和后半句永远看得见 ——
+ * 「#序号」是同一个项目开好几个会话时唯一能分清是哪一条的东西，它不能被挤没。
+ * 空的那一段不占位（「还有 N 个」那行只有第三段）。
+ *
+ * ⚠️ 用 center 而不是 baseline 对齐：被截断的那段有 overflow: hidden，
+ *    这种盒子的基线是底边，按 baseline 排会让项目名比别的字低一截。 */
+.agent-bubble { display: inline-flex; align-items: center; }
+.agent-bubble > .b-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-bubble > .b-no,
+.agent-bubble > .b-tail { flex: none; }
+.agent-bubble > .b-no:not(:empty) { margin-left: 0.4em; }
+.agent-bubble > .b-tail:not(:empty) { margin-left: 0.4em; }
+
 /* 「还有 N 个」：比正文小一号，也不跟着上下飘 —— 它不是一条状态。 */
 .agent-bubble.more {
   font-size: calc(11px * var(--scene-scale, 1));
   font-weight: 600;
   animation: none;
+}
+
+/* 驻留行（收件箱里的事）：不跟着上下飘 —— 它是要在那儿一直挂着的，
+ * 飘个不停反而吵。瞬时气泡照旧飘，一眼分得出「正在发生的」和「等着你的」。 */
+.agent-bubble.pinned { animation: none; }
+
+/* 会话气泡可以点（「带路」：跳到那个 agent 的窗口）。
+ * 容器是 pointer-events: none（不挡猫和桌面的点击），只有挂着 data-session
+ * 的气泡自己接鼠标；「还有 N 个」那行没有，照旧点不到。 */
+.agent-bubble[data-session] {
+  pointer-events: auto;
+  cursor: pointer;
 }
 
 @keyframes hpBubbleBob {

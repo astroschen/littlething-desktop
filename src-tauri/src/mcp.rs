@@ -15,9 +15,13 @@
 //!
 //! ## 安全边界
 //!
-//! ⚠️ 只绑 loopback，而且**没有鉴权**：任何能连 `127.0.0.1` 的进程都能改
-//!    猫的皮肤和设置。这跟设置页能做的事一样，不比它更危险，但别把这个端口
-//!    转发出去，也别把地址给不该给的人。
+//! 只绑 loopback，并且**要令牌**：`start()` 生成一个令牌写进
+//! `<数据目录>/mcp.json`，每个请求都得带 `Authorization: Bearer <令牌>`
+//! （`/health` 除外，它只回 `{"ok":true}`）；带 `Origin` 头的请求一律 403
+//! —— 那是浏览器发来的跨站请求，本机的 MCP 客户端不发这个头。
+//! ⚠️ 令牌挡的是「本机别的进程 / 浏览器页面乱连」，不是防人：读得到
+//!    `mcp.json` 的进程就等于拿到令牌。所以别把端口转发出去，也别把带令牌的
+//!    配置发给别人。
 //! ⚠️ 外面来的东西一律当不可信：JSON 交给 `serde_json` 解析（解析失败回
 //!    `-32700`），字段逐个校验，**没有一处 `unwrap()` 落在外部输入上**。
 //!    皮肤颜色必须是 `#rgb` / `#rrggbb` —— 坏颜色会让前端的 `THREE.Color.set()`
@@ -27,6 +31,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -152,6 +157,16 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// 实际绑上的端口（`start` 里从 listener 读出来，测试里可能不是默认端口）。
 static PORT: AtomicU16 = AtomicU16::new(DEFAULT_PORT);
 
+/// 鉴权令牌（`start()` 里生成，整个进程只生成一次）。
+///
+/// `OnceLock`：没起过服务就是 `None` —— 那时候任何请求都 401（默认关门）。
+/// 进程内停掉再起**不换**令牌（用户只是开关了一下设置，不用重新贴配置）；
+/// 下次启动小叽才换。
+static TOKEN: OnceLock<String> = OnceLock::new();
+
+/// 令牌文件的名字（放在 `config::data_dir` 里，给用户贴配置用）。
+const MCP_FILE: &str = "mcp.json";
+
 // ==================== 公开入口 ====================
 
 /// 起服务：绑 `127.0.0.1:DEFAULT_PORT`，后台线程收连接。
@@ -169,10 +184,59 @@ pub fn start(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("mcp: set_nonblocking failed: {}", e))?;
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(DEFAULT_PORT);
     PORT.store(port, Ordering::SeqCst);
+    // 令牌在绑上端口之后才生成、才写文件：绑不上（多半是另一个小叽实例还活着）
+    // 就什么都不留，免得把上一个实例的令牌覆盖掉。
+    let token = TOKEN.get_or_init(crate::agent::random_token).clone();
+    write_token_file(&app, port, &token);
     STOP.store(false, Ordering::SeqCst);
     RUNNING.store(true, Ordering::SeqCst);
     std::thread::spawn(move || accept_loop(app, listener));
     Ok(())
+}
+
+/// 当前的鉴权令牌（没起过服务就是 `None`）。
+///
+/// 设置页用它显示「令牌」，好让用户贴进 MCP 客户端的配置。
+pub fn token() -> Option<&'static str> {
+    TOKEN.get().map(String::as_str)
+}
+
+/// 把连接信息写进 `<数据目录>/mcp.json`。
+///
+/// 写失败不影响服务：设置页照样显示地址和令牌，用户能手动贴。
+fn write_token_file(app: &AppHandle, port: u16, token: &str) {
+    let dir = crate::config::data_dir(app);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(text) = serde_json::to_string_pretty(&json!({
+        "url": format!("http://127.0.0.1:{}/mcp", port),
+        "token": token,
+    })) else {
+        return;
+    };
+    let path = dir.join(MCP_FILE);
+    #[cfg(unix)]
+    {
+        // 0600：别让同一台机器上的其他用户读到令牌。
+        // 先删再建 —— 文件已存在时 `mode` 不会改它原来的权限。
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::remove_file(&path);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            let _ = f.write_all(text.as_bytes());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows 上数据目录在用户自己的 AppData 里，本来就只有本人可读。
+        let _ = std::fs::write(&path, text);
+    }
 }
 
 /// 停服务。
@@ -250,6 +314,54 @@ fn accept_loop(app: AppHandle, listener: TcpListener) {
     RUNNING.store(false, Ordering::SeqCst);
 }
 
+/// 鉴权（纯函数，单元测试直接测它）。
+///
+/// `public` 是 `/health`：它只回 `{"ok":true}`，不要令牌 —— 但浏览器跨站请求
+/// 照样拒。返回 `Some((状态码, 原因))` 是拒绝，`None` 是放行。
+fn check_auth(
+    origin: Option<&str>,
+    authorization: Option<&str>,
+    token: Option<&str>,
+    public: bool,
+) -> Option<(u16, &'static str)> {
+    // 浏览器发来的跨站请求一定带 Origin；本机的 MCP 客户端（Node / Python）不发。
+    if origin.is_some() {
+        return Some((403, "forbidden: cross-origin requests are not allowed"));
+    }
+    if public {
+        return None;
+    }
+    let Some(token) = token else {
+        // 服务没起过（测试 / 没调过 start）：默认关门，别做成「没令牌就放行」。
+        return Some((401, "unauthorized: server has no token"));
+    };
+    let Some(value) = authorization else {
+        return Some((401, "unauthorized: missing Authorization header"));
+    };
+    // 认证方案名大小写不敏感（RFC 7235）；`Bearer` 后面跟一个空格再跟令牌。
+    let (scheme, rest) = value.split_once(' ').unwrap_or((value, ""));
+    if !scheme.eq_ignore_ascii_case("bearer") || !ct_eq(rest.trim(), token) {
+        return Some((401, "unauthorized: bad token"));
+    }
+    None
+}
+
+/// 常量时间比较两个字符串（不因为「第几个字节错了」而提前返回）。
+///
+/// 令牌定长，所以长度不同直接判否不算泄露；长度一样时逐字节 XOR 累加，
+/// 最后只看累加值是不是 0。
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
 /// 处理一个 HTTP 连接：读请求 → 回响应 → 关。
 ///
 /// `app` 是 `None` 时只跑协议层（工具会报「没有 app handle」），单元测试用。
@@ -281,6 +393,8 @@ fn serve_conn(app: Option<AppHandle>, stream: TcpStream) {
     let mut content_length: usize = 0;
     let mut expect_continue = false;
     let mut chunked = false;
+    let mut authorization: Option<String> = None;
+    let mut origin: Option<String> = None;
     loop {
         let mut line = String::new();
         match read_line(&mut reader, &mut line, &mut header_bytes) {
@@ -310,8 +424,29 @@ fn serve_conn(app: Option<AppHandle>, stream: TcpStream) {
             "transfer-encoding" => {
                 chunked = value.to_ascii_lowercase().contains("chunked");
             }
+            "authorization" => {
+                authorization = Some(value.to_string());
+            }
+            "origin" => {
+                // 只记「有没有」就够了，但留着值方便排查。
+                origin = Some(value.to_string());
+            }
             _ => {}
         }
+    }
+
+    // ---- 鉴权 ----
+    //
+    // 在读请求体之前就查：没令牌的人连 body 都不配让我们花内存读。
+    let is_health = (method == "GET" || method == "HEAD") && (path == "/health" || path == "/healthz");
+    if let Some((code, reason)) = check_auth(
+        origin.as_deref(),
+        authorization.as_deref(),
+        TOKEN.get().map(String::as_str),
+        is_health,
+    ) {
+        write_auth_error(&mut writer, code, reason);
+        return;
     }
 
     if method == "GET" || method == "HEAD" {
@@ -411,16 +546,41 @@ fn read_line(
 
 /// 写一个 HTTP 响应（`Connection: close`，写完就半关）。
 fn write_http(writer: &mut TcpStream, status: &str, body: &[u8], content_type: &str) {
+    write_http_extra(writer, status, body, content_type, "");
+}
+
+/// 同 `write_http`，多带一行额外的响应头（`extra` 要以 `\r\n` 结尾，没有就空串）。
+fn write_http_extra(
+    writer: &mut TcpStream,
+    status: &str,
+    body: &[u8],
+    content_type: &str,
+    extra: &str,
+) {
     let head = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n{}\r\n",
         status,
         content_type,
-        body.len()
+        body.len(),
+        extra
     );
     let _ = writer.write_all(head.as_bytes());
     let _ = writer.write_all(body);
     let _ = writer.flush();
     let _ = writer.shutdown(Shutdown::Write);
+}
+
+/// 鉴权失败：401 / 403 + 一句机器读得懂的原因。
+///
+/// 401 带 `WWW-Authenticate: Bearer` —— 规范的 MCP 客户端（和 curl 的 `-i`）
+/// 看到它才知道「是要令牌」而不是「服务坏了」。
+fn write_auth_error(writer: &mut TcpStream, code: u16, reason: &str) {
+    let (status, extra) = match code {
+        401 => ("401 Unauthorized", "WWW-Authenticate: Bearer\r\n"),
+        _ => ("403 Forbidden", ""),
+    };
+    let body = serde_json::to_string(&json!({ "error": reason })).unwrap_or_else(|_| "null".to_string());
+    write_http_extra(writer, status, body.as_bytes(), "application/json", extra);
 }
 
 /// 写一个 JSON 响应体。
@@ -1523,6 +1683,8 @@ mod tests {
 
     /// 起一个只跑协议层（`app = None`）的服务，收 `n` 个连接。
     fn spawn_test_server(n: usize) -> String {
+        // 令牌是进程级的 `OnceLock`：谁先起服务谁设，所有测试共用同一个。
+        let _ = TOKEN.set(TEST_TOKEN.to_string());
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
         std::thread::spawn(move || {
@@ -1534,9 +1696,18 @@ mod tests {
         addr
     }
 
+    /// 测试用的固定令牌（`OnceLock` 全进程只能设一次）。
+    const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
     fn post(body: &str) -> String {
+        post_with(body, &format!("Authorization: Bearer {}\r\n", TEST_TOKEN))
+    }
+
+    /// `extra` 是额外的请求头（每行以 `\r\n` 结尾，没有就空串）。
+    fn post_with(body: &str, extra: &str) -> String {
         format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            extra,
             body.len(),
             body
         )
@@ -1613,10 +1784,101 @@ mod tests {
         let value: Value = serde_json::from_str(body_of(&resp)).expect("body 是 JSON");
         assert_eq!(value.as_array().map(|a| a.len()), Some(2));
 
+        // 路径不存在：带着令牌来是 404（没令牌的话先被 401 拦下，见下一个测试）。
         let resp = http_round_trip(
             &addr,
-            "GET /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            &format!(
+                "GET /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                TEST_TOKEN
+            ),
         );
         assert!(resp.starts_with("HTTP/1.1 404"), "{}", resp);
+    }
+
+    #[test]
+    fn check_auth_pure() {
+        let tok = Some("abc123");
+        // 没令牌 / 令牌不对 / 方案不对 → 401。
+        assert_eq!(check_auth(None, None, tok, false).map(|r| r.0), Some(401));
+        assert_eq!(check_auth(None, Some("Bearer wrong"), tok, false).map(|r| r.0), Some(401));
+        assert_eq!(check_auth(None, Some("Basic abc123"), tok, false).map(|r| r.0), Some(401));
+        assert_eq!(check_auth(None, Some("Bearer abc12"), tok, false).map(|r| r.0), Some(401));
+        // 对的令牌放行；方案名大小写不敏感、令牌前后多空格也认。
+        assert_eq!(check_auth(None, Some("Bearer abc123"), tok, false), None);
+        assert_eq!(check_auth(None, Some("bearer  abc123 "), tok, false), None);
+        // 带 Origin 一律 403 —— 公开的 /health 也不例外。
+        assert_eq!(
+            check_auth(Some("https://evil.example"), Some("Bearer abc123"), tok, false).map(|r| r.0),
+            Some(403)
+        );
+        assert_eq!(
+            check_auth(Some("https://evil.example"), None, tok, true).map(|r| r.0),
+            Some(403)
+        );
+        // 服务没起过（没令牌）：默认关门。
+        assert_eq!(check_auth(None, Some("Bearer abc123"), None, false).map(|r| r.0), Some(401));
+        // /health 不要令牌。
+        assert_eq!(check_auth(None, None, tok, true), None);
+    }
+
+    #[test]
+    fn ct_eq_matches_only_identical() {
+        assert!(ct_eq("abc", "abc"));
+        assert!(!ct_eq("abc", "abd"));
+        assert!(!ct_eq("abc", "ab"));
+        assert!(!ct_eq("ab", "abc"));
+        assert!(!ct_eq("", "a"));
+        assert!(ct_eq("", ""));
+    }
+
+    #[test]
+    fn http_rejects_missing_or_wrong_token() {
+        let addr = spawn_test_server(3);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+
+        let resp = http_round_trip(&addr, &post_with(body, ""));
+        assert!(resp.starts_with("HTTP/1.1 401"), "{}", resp);
+        assert!(resp.contains("WWW-Authenticate: Bearer"), "{}", resp);
+        assert!(!body_of(&resp).contains("\"result\""), "{}", resp);
+
+        let resp = http_round_trip(&addr, &post_with(body, "Authorization: Bearer nope\r\n"));
+        assert!(resp.starts_with("HTTP/1.1 401"), "{}", resp);
+
+        // 带对了令牌：协议层照常工作。
+        let resp = http_round_trip(&addr, &post(body));
+        assert!(resp.starts_with("HTTP/1.1 200"), "{}", resp);
+        let value: Value = serde_json::from_str(body_of(&resp)).expect("body 是 JSON");
+        assert_eq!(value["id"], 1);
+    }
+
+    #[test]
+    fn http_rejects_browser_origin() {
+        let addr = spawn_test_server(3);
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+
+        // 令牌是对的，但带着 Origin（浏览器跨站请求）→ 403，请求体碰都没碰。
+        let resp = http_round_trip(
+            &addr,
+            &post_with(
+                body,
+                &format!("Authorization: Bearer {}\r\nOrigin: https://evil.example\r\n", TEST_TOKEN),
+            ),
+        );
+        assert!(resp.starts_with("HTTP/1.1 403"), "{}", resp);
+        assert!(!body_of(&resp).contains("\"result\""), "{}", resp);
+
+        // /health 不要令牌……
+        let resp = http_round_trip(
+            &addr,
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200"), "{}", resp);
+
+        // ……但浏览器跨站来探一样不行。
+        let resp = http_round_trip(
+            &addr,
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n",
+        );
+        assert!(resp.starts_with("HTTP/1.1 403"), "{}", resp);
     }
 }

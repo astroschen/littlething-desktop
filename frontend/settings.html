@@ -247,12 +247,21 @@
   </div>
 
   <!-- MCP server：给别的 AI 客户端一个改设置 / 换皮肤的口子。
-       ⚠️ 没有任何认证 —— 文案里必须说清楚，别让人以为它只在局域网内可见。 -->
+       鉴权：启动时生成一个令牌（写在本机数据目录的 mcp.json 里），请求要带
+       `Authorization: Bearer <令牌>`；带 Origin 头的浏览器跨站请求一律拒绝。 -->
   <div class="group">
     <h2 data-i18n="mcpGroup">MCP server</h2>
     <label class="row"><span data-i18n="mcpEnabled">启用 MCP server</span><input id="mcpEnabled" type="checkbox"></label>
     <p class="tip hint" id="mcpAddress"></p>
-    <p class="tip hint warn" data-i18n="mcpWarning">⚠️ 这个服务没有任何认证：开着的时候，本机上任何进程都能改小叽的设置和皮肤。不要把端口转发到局域网或公网。</p>
+    <p class="tip hint" id="mcpToken"></p>
+    <div class="rowline">
+      <button id="mcpCopyBtn" type="button" data-i18n="mcpCopyConfig">复制配置</button>
+      <span class="rowmsg" id="mcpCopyMsg"></span>
+    </div>
+    <!-- 剪贴板拿不到时退到这里：把配置摆出来让用户自己选中复制。 -->
+    <textarea id="mcpConfigBox" class="prompt" readonly hidden></textarea>
+    <p class="tip hint" data-i18n="mcpTokenHint">令牌每次启动都会换：已经在用的 MCP 客户端要重新贴一次上面这份配置（现在必须带令牌）。</p>
+    <p class="tip hint warn" data-i18n="mcpWarning">⚠️ 令牌只存在这台电脑上（数据目录里的 mcp.json）。拿到它的人就能改小叽的设置和皮肤 —— 别把端口转发到局域网或公网，也别把带令牌的配置发给别人。</p>
     <p class="tip hint" data-i18n="mcpSaveHint">开关在点「保存」之后才生效（后端那时才启动或停止服务）。</p>
   </div>
 
@@ -312,6 +321,57 @@
     <div class="inputStatus" id="agentStatus">
       <div class="st-title"><span class="dot"></span><span id="agentStatusTitle"></span></div>
       <div class="st-detail" id="agentStatusDetail"></div>
+    </div>
+    <!-- 收件箱：从账本推导（src-tauri/src/ledger.rs），不另存一份。
+         「跳过去」= 把那个 agent 的窗口提到前台；「结掉」= 这件事我知道了。 -->
+    <div id="inboxBox">
+      <h3 class="subhead" data-i18n="inboxTitle">收件箱</h3>
+      <p class="tip hint" id="inboxSummary"></p>
+      <div id="inboxList"></div>
+      <p class="tip hint" id="inboxMsg"></p>
+      <div class="rowline">
+        <button id="ledgerClearBtn" type="button" data-i18n="ledgerClear">清空账本</button>
+        <span class="rowmsg" id="ledgerClearMsg"></span>
+      </div>
+      <p class="tip hint" data-i18n="ledgerHint"></p>
+    </div>
+    <!-- 收件箱：从账本推导（src-tauri/src/ledger.rs），不另存一份。
+         「跳过去」= 把那个 agent 的窗口提到前台；「结掉」= 这件事我知道了。
+         行由 settings.ts 按 inbox_list / agent:inbox 现画。 -->
+    <div id="inboxBox">
+      <h3 class="subhead" data-i18n="inboxTitle">收件箱</h3>
+      <p class="tip hint" id="inboxSummary"></p>
+      <div id="inboxList"></div>
+      <p class="tip hint" id="inboxMsg"></p>
+      <div class="rowline">
+        <button id="ledgerClearBtn" type="button" data-i18n="ledgerClear">清空账本</button>
+        <span class="rowmsg" id="ledgerClearMsg"></span>
+      </div>
+      <p class="tip hint" data-i18n="ledgerHint"></p>
+    </div>
+    <!-- 收件箱：从账本推导（src-tauri/src/ledger.rs），**不另存一份** ——
+         清空账本就等于清空收件箱。「跳过去」跟桌宠气泡点一下是同一件事。 -->
+    <div id="inboxBox" hidden>
+      <h3 class="subhead" data-i18n="inboxTitle">收件箱</h3>
+      <p class="tip hint" id="inboxSummary"></p>
+      <div id="inboxList"></div>
+      <div class="rowline">
+        <button id="ledgerClearBtn" type="button" data-i18n="ledgerClear">清空账本</button>
+        <span class="rowmsg" id="ledgerClearMsg"></span>
+      </div>
+      <p class="tip hint" data-i18n="ledgerHint"></p>
+    </div>
+    <!-- 收件箱：从账本推导（src-tauri/src/ledger.rs），不另存一份 ——
+         所以「清空账本」就等于清空收件箱。行由 settings.ts 按 inboxList 现画。 -->
+    <div class="inbox" id="inboxBox">
+      <h3 class="subhead" data-i18n="inboxTitle">收件箱</h3>
+      <p class="tip hint" id="inboxSummary"></p>
+      <div id="inboxList"></div>
+      <div class="rowline">
+        <button id="ledgerClearBtn" type="button" data-i18n="ledgerClear">清空账本</button>
+        <span class="rowmsg" id="ledgerClearMsg"></span>
+      </div>
+      <p class="tip hint" data-i18n="ledgerHint"></p>
     </div>
     <!-- 每个客户端一行：名字 + 设置文件路径（小字）+ 装 / 卸按钮。
          行由 settings.ts 按 status.targets 现画（claude / cursor / antigravity / copilot）。

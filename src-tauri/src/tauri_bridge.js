@@ -138,6 +138,15 @@
     // AI 编程伴侣：Claude Code 的 hook 报上来的状态
     // （干活 / 思考 / 等你确认 / 出错 / 干完了）。
     onAgentState: cb => listen('agent:state', cb),
+    // 点气泡 → 把那个会话的窗口提到前台（「带路」）。返回 { ok, reason }。
+    jumpToAgent: sessionId => invoke('agent_jump', { sessionId: String(sessionId || '') }),
+    // 驻留气泡里跳不过去的条目（会话已经关了）：点一下打开设置页的收件箱去结掉。
+    openInbox: () => invoke('inbox_open'),
+    // 收件箱（驻留气泡）：启动时拉一次快照，之后变化靠 agent:inbox 推。
+    inboxList: () => invokeForResult('inbox_list'),
+    // 跳过去了 → 结掉（how = 'jumped'）。
+    inboxResolve: (id, how) => invokeForResult('inbox_resolve', { id: String(id || ''), how: String(how || '') }),
+    onInbox: cb => listen('agent:inbox', p => cb(p || {})),
     getHeadphoneState: () => cache.headphoneState || null,
     onHeadphoneState: cb => listen('pet:headphone-state', cb),
     openSettings: () => invoke('pet_open_settings'),
@@ -206,13 +215,30 @@
     agentUninstallHook: target => invokeForResult('agent_uninstall_hook', { target: target || null }),
     // 「复制提示词」：把别的客户端（Cursor / Antigravity / Copilot）该怎么配写给 AI 看。
     agentPromptForAi: lang => invokeForResult('agent_prompt_for_ai', { lang: lang || 'zh' }),
+    // ---- 收件箱 / 账本（后端 ledger.rs；收件箱从账本推导，不另存一份）----
+    inboxList: () => invokeForResult('inbox_list'),
+    inboxResolve: (id, how) => invokeForResult('inbox_resolve', { id: String(id || ''), how: String(how || '') }),
+    onInbox: cb => listen('agent:inbox', p => cb(p || {})),
+    ledgerList: () => invokeForResult('ledger_list'),
+    ledgerClear: () => invokeForResult('ledger_clear'),
+    // 收件箱里的「跳过去」：跟桌宠气泡点一下是同一件事。
+    agentJump: sessionId => invokeForResult('agent_jump', { sessionId: String(sessionId || '') }),
+    // ---- 收件箱 / 账本（后端 ledger.rs；收件箱从账本推导，不另存一份）----
+    inboxList: () => invokeForResult('inbox_list'),
+    // 用户在设置页说「结掉了」。how 只认后端白名单里的代号：handled。
+    inboxResolve: (id, how) => invokeForResult('inbox_resolve', { id: String(id || ''), how: String(how || '') }),
+    onInbox: cb => listen('agent:inbox', p => cb(p || {})),
+    ledgerList: () => invokeForResult('ledger_list'),
+    ledgerClear: () => invokeForResult('ledger_clear'),
+    // 收件箱里的「跳过去」：跟桌宠气泡点一下是同一件事（返回 { ok, reason }）。
+    agentJump: sessionId => invoke('agent_jump', { sessionId: String(sessionId || '') }),
     // 显示器列表（多显示器绑定用）。
     getMonitors: () => invokeForResult('settings_monitors'),
     // 现在是不是管理员身份、这台机器支不支持「管理员重启」。
     getElevatedStatus: () => invokeForResult('settings_elevated_status'),
     // 以管理员身份重启（Windows）；成功的话本进程会自己退出。
     relaunchAdmin: () => invokeForResult('settings_relaunch_admin'),
-    // MCP 服务端：开着没有、地址是多少。
+    // MCP 服务端：开着没有、地址和令牌是多少（设置页显示令牌，好让用户贴进客户端配置）。
     getMcpStatus: () => invokeForResult('settings_mcp_status'),
     // macOS：重装一遍输入钩子（换了授权、或者接了 Karabiner 之后）。
     reconnectInput: () => invoke('input_reconnect'),

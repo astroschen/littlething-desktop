@@ -295,6 +295,74 @@ import type { AgentStatePayload, HeadphoneState, PetConfig } from './bridge';
   //   而 applyConfig 在这行之前就已经跑过一次了。
   const bubbleHost = document.getElementById('agentBubbles') as HTMLElement | null;
   bubbles = bubbleHost ? createAgentBubbles(bubbleHost, bubbleText) : null;
+  // 点气泡 = 「带路」：把那个会话的窗口提到前台（见 agent.rs 的 `agent_jump`）。
+  //
+  // ⚠️ 用事件委托：气泡元素是 agent-bubble.ts 重画时新建 / 复用的，
+  //    逐个挂监听会漏。容器 #agentBubbles 一直都在。
+  // ⚠️ 气泡不在拖动区里（`onDragArea` 只认猫和桌具），所以点气泡不会把猫拖走；
+  //    命中判定（`onObject`）已经把气泡算进去，窗口在气泡上不穿透，点击能送到页面。
+  const jumpToAgent = api.jumpToAgent;
+  const openInbox = api.openInbox;
+  const inboxResolve = api.inboxResolve;
+  if (bubbleHost && (jumpToAgent || openInbox)) {
+    // ⚠️ 只认「先在**同一行**上按下、再在同一行上松开」的点击。
+    //
+    //    WebView2 在窗口被别的窗口抢走前台 / 窗口尺寸变了之后，会在**最后的光标位置**
+    //    合成一次 mouse-up，浏览器照旧把它算成一次 click。实测里一次真点击会因此
+    //    连着点掉下面几条（跳过去 + 自动结掉），光标扫过气泡也可能白跳一次。
+    //    合成的那一下前面没有同一行上的 pointerdown —— 拿它当口令对上，对不上的一律不认。
+    const bubbleOf = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return el && el.closest ? el.closest('.agent-bubble[data-session]') as HTMLElement | null : null;
+    };
+    let armed: { el: HTMLElement; t: number } | null = null;
+    bubbleHost.addEventListener('pointerdown', ev => {
+      const el = bubbleOf(ev.target);
+      armed = el ? { el, t: performance.now() } : null;
+      if (el && api.debug) api.debug('bubble pointerdown ' + el.dataset.session);
+    }, true);
+    bubbleHost.addEventListener('click', ev => {
+      const el = bubbleOf(ev.target);
+      if (!el) return;
+      const id = el.dataset.session || '';
+      if (!id || !jumpToAgent) return;
+      const down = armed;
+      armed = null;
+      if (!down || down.el !== el || performance.now() - down.t > 5000) {
+        if (api.debug) api.debug('bubble click ignored ' + id + ' (no pointerdown)');
+        return;
+      }
+      if (api.debug) api.debug('bubble click ' + id + (el.dataset.pinned ? ' pinned' : ''));
+      jumpToAgent(id).then(res => {
+        // `reason` 是机器可读代号；没跳成功时记一行（「抢不到前台」那种情况任务栏图标已经闪过了）。
+        if (res && !res.ok) {
+          if (api.debug) api.debug('jump ' + id + ' -> ' + res.reason);
+          // 跳不过去：驻留的那条**留着**。
+          // 「找不到窗口」后端已经自己打开了设置页的收件箱；「会话没了」（已经关了的那一摞）
+          // 和「这台系统不支持带路」这边补上；「抢不到前台」窗口已经闪过了，不动。
+          if (res.reason === 'noSession' || res.reason === 'unsupported' || res.reason === 'noPid') {
+            if (openInbox) openInbox().catch(() => {});
+          }
+          return;
+        }
+        if (res && res.ok) {
+          // 驻留的那条：真的跳过去了才算「了结」—— 告诉后端把它从收件箱里结掉。
+          if (el.dataset.pinned && inboxResolve) inboxResolve(id, 'jumped').catch(() => {});
+          // 结掉之后会话多半还在等确认，后端会照旧广播它 —— 先把它的瞬时行压住，
+          // 别让它顶着同一个标签原样回来（见 agent-bubble.ts 的 `mute`）。
+          if (bubbles) bubbles.mute(id);
+        }
+      }).catch(() => {});
+    });
+  }
+  // 收件箱 → 驻留气泡（见 agent-bubble.ts 的 `setInbox`）。
+  // 后端在内容变了时推 `agent:inbox`；启动时先拉一次快照，
+  // 免得第一下广播赶在监听挂上之前（拉回来之前要是已经推过了，就以推的为准）。
+  if (bubbles) {
+    let inboxPushed = false;
+    if (api.onInbox) api.onInbox(data => { inboxPushed = true; if (bubbles) bubbles.setInbox(data); });
+    if (api.inboxList) api.inboxList().then(data => { if (!inboxPushed && bubbles) bubbles.setInbox(data); }).catch(() => {});
+  }
   // 气泡栈的高度变了（冒出一行 / 收掉一行）→ 重新量一次留白报给主进程。
   //
   // ⚠️ 量的是**容器**（#agentBubbles）的矩形：它自己没有 transform 动画，

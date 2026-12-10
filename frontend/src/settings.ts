@@ -5,7 +5,7 @@ import { LAYOUTS, normalizeLayoutId } from './keyboard-layouts';
 // 而且调用点一律写成 tr(lang, key) —— 语言是显式参数，
 // 不靠某个模块级变量「猜」现在是什么语言。
 import { HTML_LANG, LANG_OPTIONS, resolveLang, t as tr, type Lang } from './i18n';
-import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRemapRule, MonitorInfo, PetConfig, UpdateInfo } from './bridge';
+import type { AgentStatus, HotkeyCheck, Inbox, InboxItem, InputDiagnostic, LearnedModifier, MacRemapRule, MonitorInfo, PetConfig, UpdateInfo } from './bridge';
 
 (() => {
   const api = window.settingsAPI;
@@ -521,6 +521,132 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
     }
   }
 
+  // ---------- 收件箱 / 账本 ----------
+  //
+  // 收件箱从账本推导（后端 ledger.rs），这里只管照着画，三摞：
+  //   还需要你（能跳过去）/ 已经关了（只能结掉）/ 做完了，等你验收。
+  const inboxBox = $('inboxBox');
+  const inboxListBox = $('inboxList');
+  const inboxSummaryEl = $('inboxSummary');
+  const inboxMsgEl = $('inboxMsg');
+  const ledgerClearBtn = $('ledgerClearBtn');
+  const ledgerClearMsg = $('ledgerClearMsg');
+  let inbox: Inbox | null = null;
+
+  // 等待时长 → 一句话。不到一分钟不显示（刚问你的事，不用强调）。
+  function waitedLabel(ms: number): string {
+    const n = Number(ms) || 0;
+    if (n < 60 * 1000) return '';
+    const mins = Math.floor(n / 60000);
+    return mins < 60
+      ? tr(lang, 'waitMin', { n: mins })
+      : tr(lang, 'waitHour', { h: Math.floor(mins / 60), m: mins % 60 });
+  }
+
+  function inboxRow(item: InboxItem, why: string, canJump: boolean): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'inbox-row';
+    const what = document.createElement('div');
+    what.className = 'inbox-what';
+    const name = document.createElement('span');
+    // 项目名是目录的最后一段（不带路径）；拿不到就直说「未知项目」。
+    // `#序号` 跟气泡上、账本里的是同一个 —— 同一个项目开好几个会话时靠它分清是哪一条。
+    name.textContent = (item.project || tr(lang, 'inboxUnknown'))
+      + (item.no ? ' #' + item.no : '')
+      + (item.source ? ' · ' + item.source : '');
+    const whyEl = document.createElement('span');
+    whyEl.className = 'inbox-why';
+    const waited = waitedLabel(item.waitedMs);
+    whyEl.textContent = ' — ' + why + (waited ? ' · ' + waited : '');
+    what.appendChild(name);
+    what.appendChild(whyEl);
+    row.appendChild(what);
+    if (canJump && typeof api.agentJump === 'function') {
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      jump.textContent = tr(lang, 'inboxJump');
+      jump.addEventListener('click', () => { jumpInboxItem(item.id); });
+      row.appendChild(jump);
+    }
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.textContent = tr(lang, 'inboxResolve');
+    done.addEventListener('click', () => { resolveInboxItem(item.id); });
+    row.appendChild(done);
+    return row;
+  }
+
+  // 「跳过去」：跟桌宠气泡点一下是同一件事。跳不过去（那个会话已经不在了）就说一句，
+  // 别让按钮按了跟没按一样。
+  async function jumpInboxItem(id: string) {
+    if (!api.agentJump) return;
+    try {
+      const res = await api.agentJump(id);
+      if (inboxMsgEl) inboxMsgEl.textContent = res && !res.ok ? tr(lang, 'inboxJumpFailed') : '';
+    } catch (err) {
+      console.error('inbox: jump failed', err);
+    }
+  }
+
+  async function resolveInboxItem(id: string) {
+    if (!api.inboxResolve) return;
+    try {
+      await api.inboxResolve(id, 'handled');
+      // 后端会广播一次 agent:inbox（onInbox 里重画）；这里再拉一次是保险。
+      refreshInbox();
+    } catch (err) {
+      console.error('inbox: resolve failed', err);
+    }
+  }
+
+  function renderInbox() {
+    if (!inboxBox || !inboxListBox) return;
+    const data = inbox;
+    inboxListBox.innerHTML = '';
+    if (!data || !data.total) {
+      inboxSummaryEl.textContent = tr(lang, 'inboxEmpty');
+      return;
+    }
+    const longest = waitedLabel(data.longestWaitMs);
+    inboxSummaryEl.textContent = tr(lang, 'inboxSummary', { n: data.total }) +
+      (longest ? ' — ' + tr(lang, 'inboxLongest', { wait: longest }) : '');
+    const pile = (label: string, items: InboxItem[] | undefined, canJump: boolean) => {
+      if (!items || !items.length) return;
+      const head = document.createElement('div');
+      head.className = 'inbox-pile';
+      head.textContent = label;
+      inboxListBox.appendChild(head);
+      for (const item of items) inboxListBox.appendChild(inboxRow(item, label, canJump));
+    };
+    pile(tr(lang, 'inboxNeedsYou'), data.needsYou, true);
+    pile(tr(lang, 'inboxWaiting'), data.waiting, false);
+    pile(tr(lang, 'inboxToReview'), data.toReview, true);
+  }
+
+  async function refreshInbox() {
+    if (!api.inboxList) return;
+    try {
+      inbox = (await api.inboxList()) || null;
+      renderInbox();
+    } catch (err) {
+      console.error('inbox: list failed', err);
+    }
+  }
+
+  // 清空账本 = 一键清空（收件箱是从账本推导的，所以一起清）。
+  if (ledgerClearBtn) {
+    ledgerClearBtn.addEventListener('click', async () => {
+      if (!api.ledgerClear) return;
+      try {
+        await api.ledgerClear();
+        if (ledgerClearMsg) ledgerClearMsg.textContent = tr(lang, 'ledgerCleared');
+        refreshInbox();
+      } catch (err) {
+        console.error('ledger: clear failed', err);
+      }
+    });
+  }
+
   // 装 / 卸某一个客户端。成功之后用后端返回的那份新快照重画整块。
   async function toggleAgentTarget(key: string) {
     if (agentBusy || !key) return;
@@ -744,13 +870,23 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
   // ---------- MCP server ----------
   //
   // ⚠️ 开关是「点保存才生效」的：后端在 apply_config 里才起 / 停服务。
-  //   所以这里不自己拉服务，只把后端现在报的地址显示出来。
+  //   所以这里不自己拉服务，只把后端现在报的地址和令牌显示出来。
+  //
+  // ⚠️ 令牌是后端每次启动现生成的（写在本机数据目录的 mcp.json 里）。
+  //   客户端配置里必须带 `Authorization: Bearer <令牌>`，否则后端回 401。
   const mcpAddress = $('mcpAddress');
+  const mcpToken = $('mcpToken');
+  const mcpCopyBtn = $('mcpCopyBtn');
+  const mcpCopyMsg = $('mcpCopyMsg');
+  const mcpConfigBox = $('mcpConfigBox');
   let mcpAddr = '';
+  let mcpTok = '';
 
   function renderMcpAddress() {
     if (!mcpAddress) return;
     mcpAddress.textContent = mcpAddr ? tr(lang, 'mcpAddress', { addr: mcpAddr }) : '';
+    if (mcpToken) mcpToken.textContent = mcpTok ? tr(lang, 'mcpToken', { token: mcpTok }) : '';
+    if (mcpCopyBtn) mcpCopyBtn.disabled = !mcpTok;
   }
 
   async function refreshMcpStatus() {
@@ -758,11 +894,41 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
     try {
       const st = await api.getMcpStatus();
       mcpAddr = (st && st.address) || '';
+      mcpTok = (st && st.token) || '';
     } catch (err) {
       console.error('settings: mcp status failed', err);
       mcpAddr = '';
+      mcpTok = '';
     }
     renderMcpAddress();
+  }
+
+  // 「复制配置」：给一段能直接贴进 MCP 客户端的 mcpServers 片段。
+  // 服务没开的时候没有令牌，按钮是灰的 —— 贴出去也没用。
+  if (mcpCopyBtn) {
+    mcpCopyBtn.addEventListener('click', async () => {
+      if (!mcpTok) return;
+      const text = JSON.stringify({
+        mcpServers: {
+          littlething: {
+            type: 'http',
+            url: mcpAddr,
+            headers: { Authorization: 'Bearer ' + mcpTok }
+          }
+        }
+      }, null, 2);
+      if (await writeClipboard(text)) {
+        if (mcpCopyMsg) mcpCopyMsg.textContent = tr(lang, 'mcpCopied');
+        if (mcpConfigBox) mcpConfigBox.hidden = true;
+      } else {
+        // 剪贴板拿不到（权限、或者跑在浏览器里）→ 把配置摆出来让人自己选中复制。
+        if (mcpConfigBox) {
+          mcpConfigBox.value = text;
+          mcpConfigBox.hidden = false;
+        }
+        if (mcpCopyMsg) mcpCopyMsg.textContent = tr(lang, 'mcpCopyFailed');
+      }
+    });
   }
 
   // ---------- macOS 工具 ----------
@@ -1057,6 +1223,7 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
     renderRanges();
     renderInputStatus();
     renderAgentStatus();   // AI 伴侣那块也要跟着语言变
+    renderInbox();         // 收件箱里的「还需要你 / 等了多久」也是文案
     renderMonitorOptions();  // 显示器选项里的「主显示器 / 显示器 N」也要跟着变
     renderMcpAddress();
     renderAdmin();
@@ -1523,9 +1690,24 @@ import type { AgentStatus, HotkeyCheck, InputDiagnostic, LearnedModifier, MacRem
   }
 
   // 托盘里的「检查更新」：设置页已经开着的时候，主进程会把这件事送进来。
+  // 收件箱同理：气泡 / 菜单里的「还需要你（N）」、带路找不到窗口时，都会把设置页开到这里。
   if (api.onOpen) {
     api.onOpen(p => {
-      if (p && p.checkUpdate) checkUpdate();
+      if (!p) return;
+      if (p.checkUpdate) checkUpdate();
+      if (p.open === 'inbox') {
+        refreshInbox();
+        if (inboxBox) inboxBox.scrollIntoView({ block: 'center' });
+      }
+    });
+  }
+
+  // ---------- 收件箱：先拉一次，之后后端变了它会广播 ----------
+  refreshInbox();
+  if (api.onInbox) {
+    api.onInbox(data => {
+      inbox = data || null;
+      renderInbox();
     });
   }
 
